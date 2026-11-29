@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.0.8
+// @version      2.0.9
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -228,7 +228,7 @@
   function closeComparison() {
     if (!comparison) return;
     const previous = comparison; comparison = null;
-    previous.dialog.close(); previous.host.remove();
+    previous.cleanup?.(); previous.dialog.close(); previous.host.remove();
   }
 
 
@@ -239,12 +239,20 @@
     const matches=[...text.matchAll(/Processed on\s+(\d{1,2} [A-Za-z]{3} \d{4}) at (\d{2}:\d{2}:\d{2}) UTC/g)];
     return matches.length===1 ? matches[0][2]+' '+matches[0][1]+' UTC' : null;
   }
-  function loadDepositTime(record, output) {
+  function depositMerchantToken(text) {
+    const lines=String(text||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+    const values=[];
+    for(let i=0;i<lines.length;i++) {
+      if(/^(Merchant TX ID|Merchant Transaction ID)$/i.test(lines[i])) values.push(lines[i+1]||'');
+    }
+    return values.length===1 && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(values[0]) && !/^(N\/A|None)$/i.test(values[0]) ? values[0] : null;
+  }
+  function loadDepositTime(record, output, tokenOutput) {
     const frame=document.createElement('iframe');
     frame.style.cssText='position:fixed;left:-10000px;width:1200px;height:800px;visibility:hidden';
     frame.title='Loading deposit timestamp';
     frame.src='/frontoffice/transactions/'+record.deposit;
-    let timer, attempts=0;
+    let timer, attempts=0, expanded=false;
     const cleanup=()=>{clearInterval(timer);frame.remove();};
     timer=setInterval(()=>{
       if(!output.isConnected){cleanup();return;}
@@ -254,12 +262,21 @@
         const url=new URL(frame.contentWindow.location.href);
         if(url.pathname==='/frontoffice/transactions/'+record.deposit && text.includes(record.deposit)) {
           const value=depositProcessed(text);
-          if(value){output.textContent=value;cleanup();return;}
+          if(value) output.textContent=value;
+          const token=depositMerchantToken(text);
+          if(token && tokenOutput) tokenOutput.textContent=token;
+          if(value && (!tokenOutput || token)){cleanup();return;}
+          if(tokenOutput && !token && !expanded) {
+            const controls=[...doc.querySelectorAll('button,[role="button"],summary')].filter(e=>e.getClientRects().length && /^Additional fields$/i.test(e.textContent.trim()));
+            const control=controls.find(e=>!controls.some(other=>other!==e && e.contains(other)));
+            if(control && control.getAttribute('aria-expanded')!=='true'){control.click();expanded=true;}
+          }
         }
       } catch (_) {}
-      if(++attempts>=40){output.textContent='Не удалось загрузить — откройте депозит для проверки';cleanup();}
+      if(++attempts>=40){if(output.textContent==='Загрузка…')output.textContent='Не удалось загрузить — откройте депозит для проверки';if(tokenOutput && tokenOutput.textContent==='Загрузка…')tokenOutput.textContent='Не удалось прочитать — проверьте депозит';cleanup();}
     },500);
     document.body.append(frame);
+    return cleanup;
   }
 
   function showComparison(record, receipt) {
@@ -267,8 +284,8 @@
     const host = document.createElement('div');
     const root = host.attachShadow({mode:'closed'});
     root.innerHTML = `<style>
-      *{box-sizing:border-box}dialog{width:96vw;max-width:96vw;height:86vh;max-height:94vh;border:1px solid #526381;border-radius:12px;padding:16px;background:#202638;color:#eaf0ff;font:15px system-ui}dialog::backdrop{background:#0009}header{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:12px}h2{font-size:19px;margin:0}.layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:18px;height:calc(100% - 48px)}.info{overflow:auto}label{display:block;color:#c7d7f1;margin:14px 0 6px}.value{font-size:22px;font-weight:650;overflow-wrap:anywhere}input{width:100%;padding:12px;border:1px solid #71829d;border-radius:7px;font:20px monospace;color:white;background:#131a29}button,a{font:600 14px system-ui}button{cursor:pointer;border:0;border-radius:6px;padding:9px 12px;background:#8bb9ff;color:#111827}a{color:#a8ceff}.result{padding:12px;margin-top:12px;border:1px solid #71829d;border-radius:7px}.result[data-state=match]{color:#80eba4}.result[data-state=different]{color:#ff9ba7}.digits{font:20px monospace;overflow-wrap:anywhere}.digits mark{background:#8a293c;color:white}p{line-height:1.4}.note{font-size:13px;color:#bdcbe1}.layout.wide{grid-template-columns:1fr}.layout.wide .info{display:none}.receipt{min-width:0;display:flex;flex-direction:column;min-height:0;gap:8px}iframe{flex:1;width:100%;min-height:300px;background:white;border:0;border-radius:6px}@media(max-width:750px){.layout{display:flex;flex-direction:column;height:auto}.info{overflow:visible}iframe{height:55vh;flex:auto}}
-    </style><dialog aria-label="Сверка реквизитов"><header><h2></h2><button class="close" type="button">Закрыть</button></header><div class="layout"><div class="info"><div class="fields"></div><label>Processed (UTC) · депозит</label><div class="deposit-time value">Загрузка…</div><button class="reload" type="button">Обновить данные Payee</button><label for="receipt-phone">Телефон получателя из чека</label><input id="receipt-phone" autocomplete="off" placeholder="Вставьте номер из чека"><div class="result" role="status" aria-live="polite"></div><div class="digits"></div><p class="note">Сравниваются только полные номера. Пробелы, +, скобки и дефисы не учитываются. Имя и банк проверьте по чеку вручную.</p></div><div class="receipt"><a target="_blank" rel="noopener noreferrer">Открыть чек отдельно ↗</a><span class="note">Если предпросмотр пуст или сайт запрещает его показ, откройте чек отдельно.</span><iframe title="Предпросмотр чека" referrerpolicy="no-referrer"></iframe></div></div></dialog>`;
+      *{box-sizing:border-box}dialog{width:1200px;max-width:96vw;height:86vh;max-height:94vh;border:1px solid #526381;border-radius:12px;padding:12px;background:#202638;color:#eaf0ff;font:14px system-ui}dialog::backdrop{background:#0009}header{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:12px}h2{font-size:18px;margin:0}.layout{display:grid;grid-template-columns:270px minmax(0,1fr);gap:8px;height:calc(100% - 48px)}.info{overflow:auto;padding-right:4px}.data-section+.data-section{border-top:1px solid #526381;margin-top:10px;padding-top:8px}.section-title{margin:0 0 6px;color:#b8c9e6;font-size:12px;font-weight:600}.data-section>label:first-of-type{margin-top:4px}label{display:block;color:#c7d7f1;margin:8px 0 3px}.value{font-size:21px;font-weight:650;overflow-wrap:anywhere}input{width:100%;padding:12px;border:1px solid #71829d;border-radius:7px;font:19px monospace;color:white;background:#131a29}button,a{font:600 13px system-ui}button{cursor:pointer;border:0;border-radius:6px;padding:9px 12px;background:#8bb9ff;color:#111827}a{color:#a8ceff}.result{padding:12px;margin-top:12px;border:1px solid #71829d;border-radius:7px}.result[data-state=match]{color:#80eba4}.result[data-state=different]{color:#ff9ba7}.digits{font:19px monospace;overflow-wrap:anywhere}.digits p{margin:6px 0}.reload{margin-top:8px}.digits mark{background:#8a293c;color:white}p{line-height:1.4}.note{font-size:12px;color:#bdcbe1}.layout.wide{grid-template-columns:1fr}.layout.wide .info{display:none}.receipt{min-width:0;display:flex;flex-direction:column;min-height:0;gap:8px}iframe{flex:1;width:100%;min-height:300px;background:white;border:0;border-radius:6px}@media(max-width:750px){.layout{display:flex;flex-direction:column;height:auto}.info{overflow:visible}iframe{height:55vh;flex:auto}}
+    </style><dialog aria-label="Сверка реквизитов"><header><h2></h2><button class="close" type="button">Закрыть · Esc</button></header><div class="layout"><div class="info"><section class="data-section" aria-label="Payee"><h3 class="section-title">PAYEE</h3><div class="fields"></div><button class="reload" type="button">Обновить данные Payee</button></section><section class="data-section" aria-label="Депозит"><h3 class="section-title">ДЕПОЗИТ</h3><label>ФУН · Merchant TX ID депозита</label><div class="deposit-token value">Загрузка…</div><label>Processed (UTC) · депозит</label><div class="deposit-time value">Загрузка…</div></section><section class="data-section" aria-label="Сравнение телефона"><h3 class="section-title">СРАВНЕНИЕ ТЕЛЕФОНА</h3><label for="receipt-phone">Телефон получателя из чека</label><input id="receipt-phone" autocomplete="off" placeholder="Вставьте номер из чека"><div class="result" role="status" aria-live="polite"></div><div class="digits"></div><p class="note">Сравниваются только полные номера. Пробелы, +, скобки и дефисы не учитываются. Имя и банк проверьте по чеку вручную.</p></section></div><div class="receipt"><a target="_blank" rel="noopener noreferrer">Открыть чек отдельно ↗</a><span class="note">Если предпросмотр пуст или сайт запрещает его показ, откройте чек отдельно.</span><iframe title="Предпросмотр чека" referrerpolicy="no-referrer"></iframe></div></div></dialog>`;
     const dialog = root.querySelector('dialog');
     root.querySelector('h2').textContent = 'Сверка · Reservation #' + record.reservation;
     const input = root.querySelector('input');
@@ -287,14 +304,11 @@
     }
     function renderFields() {
       const fields = root.querySelector('.fields'); fields.replaceChildren();
-      for (const label of ['Recipient name','Phone number','Bank']) {
+      for (const label of ['Amount to pay','Phone number','Recipient name','Bank']) {
         const caption = document.createElement('label'); caption.textContent = label;
-        const value = document.createElement('div'); value.className = 'value'; value.textContent = payee[label] || 'Не удалось прочитать';
+        const value = document.createElement('div'); value.className = 'value'; value.textContent = label === 'Amount to pay' ? record.amount + ' RUB' : payee[label] || 'Не удалось прочитать';
         fields.append(caption,value);
       }
-      const amountLabel = document.createElement('label'); amountLabel.textContent = 'Amount to pay';
-      const amountValue = document.createElement('div'); amountValue.className = 'value'; amountValue.textContent = record.amount + ' RUB';
-      fields.append(amountLabel, amountValue);
       updateResult();
     }
     root.querySelector('.reload').onclick = () => {
@@ -315,7 +329,10 @@
       const next = parsePayee(activePanel.innerText);
       if (JSON.stringify(next) !== JSON.stringify(payee)) { payee = next; renderFields(); }
     }}; dialog.showModal();
-    loadDepositTime(record,root.querySelector('.deposit-time'));
+    const stopLoading=loadDepositTime(record,root.querySelector('.deposit-time'),root.querySelector('.deposit-token'));
+    const escape=e=>{if(e.key==='Escape'){e.preventDefault();closeComparison();}};
+    document.addEventListener('keydown',escape,true);
+    comparison.cleanup=()=>{stopLoading();document.removeEventListener('keydown',escape,true);};
   }
 
   function openComparisonOnly() {

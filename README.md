@@ -1,8 +1,15 @@
-# Moon - Matching Helper — 2.0.8
+# Moon - Matching Helper — 2.0.9
 
 One Tampermonkey script for Payment reviews → your configured Google Sheet, withdrawal time filters, Jira cancellation drafts, and optional BO VIP checks.
 
-## Updating to 2.0.8
+## Updating to 2.0.9
+
+- СВЕРИТЬ has a compact layout with Payee, deposit and phone-comparison sections separated by lines. Text is one pixel smaller and information sits closer to the receipt.
+- Deposit Merchant TX ID (ФУН) loads alongside Processed (UTC) in the background. Payee auto-expansion and SHOW IN FULL remain enabled.
+- Payee and receipt phone-number comparison lines remain visible. Escape closes the panel when the page has keyboard focus; the browser's embedded PDF viewer may capture Escape while focused.
+- Update the existing Tampermonkey entry and refresh MovePay. Saved keys remain unchanged; no Google Apps Script update is needed. Withdrawal functionality is unchanged in this release.
+
+## Previous update: 2.0.8
 
 - Withdrawal cancellation drafts now read Approved amount into Actual withdrawal amount, ignoring the difference badge beneath it. Older pages using Paid are still supported.
 - CSC withdrawal tokens use their middle numeric component for the Jira PSP token and transaction link. Both cancellation buttons support these withdrawal pages.
