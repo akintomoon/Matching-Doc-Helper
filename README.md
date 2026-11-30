@@ -1,8 +1,22 @@
-# Moon - Matching Helper — 2.0.9
+# Moon - Matching Helper — 2.1.0
 
 One Tampermonkey script for Payment reviews → your configured Google Sheet, withdrawal time filters, Jira cancellation drafts, and optional BO VIP checks.
 
-## Updating to 2.0.9
+## Updating to 2.1.0
+
+1. Update the existing Tampermonkey entry using [matching-ticket.user.js](https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js), then refresh MovePay. The script name, namespace and saved Payment reviews connection stay the same.
+2. On Withdrawals, open **Сбор выводов → Подключение таблицы** and enter the separate withdrawal web app URL ending in `/exec` provided by the receiver owner. The widget uses the key already saved in Payment reviews.
+3. Choose **Last 12 hours**, **Last 24 hours**, or a custom **Created** range. Click **Собрать → Сверить с Джиры Тест**, review the changes, then click **Сохранить в Джиры Тест**.
+
+The widget reads **Partly paid** and **Closed with balance** across all pages. Each appended batch runs from oldest to newest. Existing IDs are matched in place, ambiguous CSC and numeric aliases are flagged, and plain IDs are linked to their MovePay withdrawal pages. Rows with a Jira link keep their status, project and Jira entry. The receiver can fill a blank Fundist Merchant TX ID on those rows. **Проверить старые строки** checks up to 25 incomplete rows outside the current scan.
+
+### Setup for the receiver owner
+
+- Update the existing withdrawal Apps Script deployment using [Google-Sheets-Withdrawals.gs](Google-Sheets-Withdrawals.gs). Keep it separate from the review receiver. Copy the code into the withdrawal project and retain its configured spreadsheet ID and tab gid in `WITHDRAWAL_BOOK` and `WITHDRAWAL_GID`. The destination tab is **Джиры Тест**.
+- The required headers are **Вывод | Статус | Проект | Айди из фундиста | Жира | Зачислено?**. The withdrawal project's `MATCHING_SECRET` script property uses the same value as the existing review project. Keep the key private.
+- Run `setup` to check the destination and key, then deploy a new version of the existing withdrawal web app. Share the withdrawal `/exec` URL with operators through your usual internal channel.
+
+## Previous update: 2.0.9
 
 - СВЕРИТЬ has a compact layout with Payee, deposit and phone-comparison sections separated by lines. Text is one pixel smaller and information sits closer to the receipt.
 - Deposit Merchant TX ID (ФУН) loads alongside Processed (UTC) in the background. Payee auto-expansion and SHOW IN FULL remain enabled.

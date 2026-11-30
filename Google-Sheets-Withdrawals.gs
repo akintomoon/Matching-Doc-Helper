@@ -1,0 +1,205 @@
+// Deploy separately from the matching review receiver. This receiver is pinned to the test tab.
+const WITHDRAWAL_BOOK = 'YOUR_SPREADSHEET_ID';
+const WITHDRAWAL_TAB = 'Джиры Тест';
+const WITHDRAWAL_GID = -1; // Set this to the gid in the destination tab URL.
+const WITHDRAWAL_LINK = 'https://pub.prod.movepay.online/frontoffice/matching/withdrawals/';
+const WITHDRAWAL_HEADERS = ['вывод', 'статус', 'проект', 'айди из фундиста', 'жира', 'зачислено?'];
+const WITHDRAWAL_ID = /^(?:\d{1,30}|CSC-\d{1,30}-\d{1,30})$/;
+const STATUS_NAMES = {'partly paid': 'Partly paid', 'closed with balance': 'Closed with balance'};
+const BRAND_NAMES = {cc:'Cat', cat:'Cat', daddy:'Daddy', gama:'Gama', mers:'Mers', r7:'R7', kent:'Kent', kometa:'Kometa', arkada:'Arkada'};
+
+function setup() {
+  withdrawalSheet_();
+  if (!PropertiesService.getScriptProperties().getProperty('MATCHING_SECRET')) {
+    throw new Error('Добавьте существующий ключ MATCHING_SECRET в свойства этого проекта.');
+  }
+}
+
+function withdrawalSheet_() {
+  if (WITHDRAWAL_BOOK === 'YOUR_SPREADSHEET_ID' || !Number.isInteger(WITHDRAWAL_GID) || WITHDRAWAL_GID < 0) {
+    throw new Error('Set WITHDRAWAL_BOOK and WITHDRAWAL_GID in the withdrawal receiver.');
+  }
+  const sheet = SpreadsheetApp.openById(WITHDRAWAL_BOOK).getSheets().find(tab => tab.getSheetId() === WITHDRAWAL_GID);
+  if (!sheet || sheet.getName() !== WITHDRAWAL_TAB) throw new Error('По указанному gid не найдена вкладка «Джиры Тест».');
+  const lastColumn = sheet.getLastColumn();
+  if (lastColumn === 0) {
+    throw new Error('Вкладка «Джиры Тест» пуста. Добавьте заголовки в A1:F1: Вывод | Статус | Проект | Айди из фундиста | Жира | Зачислено?');
+  }
+  const headers = sheet.getRange(1, 1, 1, lastColumn).getDisplayValues()[0].map(s => s.trim().toLowerCase());
+  const columns = WITHDRAWAL_HEADERS.map(name => {
+    const index = headers.indexOf(name);
+    if (index < 0 || index !== headers.lastIndexOf(name)) throw new Error('Проверьте заголовок: ' + name);
+    return index;
+  });
+  return {sheet, columns};
+}
+
+function withdrawalToken_(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value) && !/^(none|n\/a)$/i.test(value);
+}
+
+function withdrawalInput_(rows) {
+  if (!Array.isArray(rows) || rows.length > 1000) throw new Error('За один раз можно проверить не более 1000 выводов.');
+  return rows.map(row => {
+    if (!row || typeof row.id !== 'string' || !WITHDRAWAL_ID.test(row.id)) throw new Error('Некорректный ID вывода.');
+    const status = Object.prototype.hasOwnProperty.call(STATUS_NAMES, String(row.status).toLowerCase()) ? STATUS_NAMES[String(row.status).toLowerCase()] : '';
+    const brand = String(row.project || '').toLowerCase().trim();
+    const project = Object.prototype.hasOwnProperty.call(BRAND_NAMES, brand) ? BRAND_NAMES[brand] : '';
+    if (row.merchant && !withdrawalToken_(row.merchant)) throw new Error('Некорректный Merchant TX ID.');
+    return {id:row.id, status, project, merchant:row.merchant || ''};
+  });
+}
+
+function indexWithdrawal_(map, key, value) {
+  if (!map.has(key)) map.set(key, []);
+  map.get(key).push(value);
+}
+
+function withdrawalAlias_(id) {
+  return /^CSC-(\d+)-\d+$/.exec(id)?.[1] || id;
+}
+
+function withdrawalCellLinks_(richText) {
+  if (!richText) return [];
+  const url = richText.getLinkUrl();
+  return url ? [url] : richText.getRuns().map(run => run.getLinkUrl()).filter(Boolean);
+}
+
+function withdrawalHasJira_(display, formula, links) {
+  const jiraUrl = /^https?:\/\/tasks\.deltasystem\.tech(?=[:/?#]|$)/i;
+  if (jiraUrl.test(display) || links.some(url => jiraUrl.test(url))) return true;
+  const formulaUrl = /^=\s*HYPERLINK\s*\(\s*"([^"]+)"/i.exec(formula)?.[1];
+  return Boolean(formulaUrl && jiraUrl.test(formulaUrl));
+}
+
+function withdrawalPlan_(target, incoming) {
+  const {sheet, columns} = target;
+  const last = sheet.getLastRow();
+  const width = sheet.getLastColumn();
+  const area = last > 1 ? sheet.getRange(2, 1, last - 1, width) : null;
+  const existing = area ? area.getDisplayValues() : [];
+  const formulas = area ? area.getFormulas() : [];
+  const idRichText = area ? sheet.getRange(2, columns[0] + 1, last - 1, 1).getRichTextValues() : [];
+  const jiraRichText = area ? sheet.getRange(2, columns[4] + 1, last - 1, 1).getRichTextValues() : [];
+  const ids = new Map(), aliases = new Map(), batch = new Map();
+  let occupied = 1;
+  existing.forEach((cells, index) => {
+    const values = columns.map(c => cells[c].trim());
+    const hasFormula = columns.map(c => Boolean(formulas[index][c]));
+    const row = index + 2;
+    if (values.slice(0, 5).some(Boolean) || hasFormula.some(Boolean) || values[5] === 'TRUE') occupied = row;
+    const id = values[0];
+    if (!WITHDRAWAL_ID.test(id)) return;
+    const jira = withdrawalHasJira_(values[4], formulas[index][columns[4]], withdrawalCellLinks_(jiraRichText[index][0]));
+    const addLink = !hasFormula[0] && withdrawalCellLinks_(idRichText[index][0]).length === 0;
+    indexWithdrawal_(ids, id, {row, values, hasFormula, jira, addLink});
+    indexWithdrawal_(aliases, withdrawalAlias_(id), id);
+  });
+  incoming.forEach(row => {
+    indexWithdrawal_(batch, row.id, row);
+    indexWithdrawal_(aliases, withdrawalAlias_(row.id), row.id);
+  });
+  const changes = [];
+  const repairs = [];
+  for (const [id, records] of batch) {
+    const hits = ids.get(id) || [];
+    const src = records[0];
+    if (hits.length > 1 || records.some(record => JSON.stringify(record) !== JSON.stringify(src)) ||
+        new Set(aliases.get(withdrawalAlias_(id))).size > 1) {
+      changes.push({id, kind:'conflict', reason:'Дубликат или неоднозначный CSC/числовой ID'});
+      continue;
+    }
+    const hit = hits[0];
+    if (!hit) {
+      if (!src.status || !src.project) {
+        changes.push({id, kind:'conflict', reason:'Не подтверждены статус или проект'});
+        continue;
+      }
+      changes.push({id, row:++occupied, kind:'new', fields:{1:src.status, 2:src.project, ...(src.merchant ? {3:src.merchant} : {})}});
+      continue;
+    }
+    const {row, values, hasFormula, jira, addLink} = hit;
+    const fields = {};
+    const warnings = [];
+    const candidates = jira
+      ? [[3, values[3] ? '' : src.merchant]]
+      : [[1,src.status],[2,src.project],[3,src.merchant]];
+    for (const [column, value] of candidates) {
+      const old = values[column].toLowerCase();
+      if (!value || values[column] === value || (column !== 3 && old === value.toLowerCase())) continue;
+      if (hasFormula[column] || (old && (column !== 1 || !Object.prototype.hasOwnProperty.call(STATUS_NAMES, old) ||
+          (old === 'closed with balance' && value === 'Partly paid')))) warnings.push(WITHDRAWAL_HEADERS[column]);
+      else fields[column] = value;
+    }
+    if (!jira && !addLink && !src.status && !src.project && !src.merchant) warnings.push('Нет подтверждённых полей');
+    changes.push({id, row, kind:addLink || Object.keys(fields).length ? 'update' : warnings.length ? 'conflict' : 'same',
+      fields, before:values.slice(0, 4), warnings, addLink, jira});
+  }
+  for (const [id, hits] of ids) {
+    if (batch.has(id) || hits.length !== 1 || new Set(aliases.get(withdrawalAlias_(id))).size !== 1) continue;
+    const {row, values, hasFormula, jira, addLink} = hits[0];
+    const project = !jira && !values[2] && !hasFormula[2];
+    const merchant = !values[3] && !hasFormula[3];
+    if (project || merchant) repairs.push({id, project, merchant});
+    if (addLink) changes.push({id, row, kind:'update', fields:{}, addLink, jira});
+  }
+  return {changes, repairs};
+}
+
+function withdrawalApply_({sheet, columns}, changes) {
+  for (const change of changes) {
+    if (!['new','update'].includes(change.kind)) continue;
+    if (change.row > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 100);
+    if (change.kind === 'new' || change.addLink) {
+      const link = SpreadsheetApp.newRichTextValue().setText(change.id).setLinkUrl(WITHDRAWAL_LINK + encodeURIComponent(change.id)).build();
+      sheet.getRange(change.row, columns[0] + 1).setNumberFormat('@').setRichTextValue(link);
+    }
+    if (change.kind === 'new') {
+      const credited = sheet.getRange(change.row, columns[5] + 1);
+      if (credited.isBlank() && !credited.getDataValidation()) credited.insertCheckboxes();
+    }
+    for (const [column, value] of Object.entries(change.fields)) {
+      const cell = sheet.getRange(change.row, columns[column] + 1);
+      if (Number(column) === 3) cell.setNumberFormat('@');
+      cell.setValue(value);
+    }
+  }
+  SpreadsheetApp.flush();
+}
+
+function withdrawalJson_(result) {
+  return ContentService.createTextOutput(JSON.stringify({workflow:'withdrawals-test', ...result})).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doGet() {
+  return withdrawalJson_({ok:true, version:2});
+}
+
+function doPost(e) {
+  let lock;
+  try {
+    const body = e?.postData?.contents;
+    if (!body || body.length > 250000) throw new Error('Некорректный запрос.');
+    const request = JSON.parse(body);
+    if (request?.workflow !== 'withdrawals-test') throw new Error('Этот адрес предназначен для виджета выводов.');
+    const secret = PropertiesService.getScriptProperties().getProperty('MATCHING_SECRET');
+    if (!secret || request.secret !== secret) throw new Error('Неверный ключ «Джиры Тест».');
+    if (!['preview','save'].includes(request.action)) throw new Error('Неизвестная операция.');
+    const rows = withdrawalInput_(request.rows);
+    lock = LockService.getScriptLock();
+    if (!lock.tryLock(10000)) throw new Error('Таблица занята. Повторите запрос.');
+    const target = withdrawalSheet_();
+    const plan = withdrawalPlan_(target, rows);
+    const stamp = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
+      JSON.stringify([target.columns, plan.changes]), Utilities.Charset.UTF_8));
+    if (request.action === 'save') {
+      if (request.stamp !== stamp) throw new Error('Таблица изменилась. Сначала обновите предпросмотр.');
+      withdrawalApply_(target, plan.changes);
+    }
+    return withdrawalJson_({ok:true, tab:WITHDRAWAL_TAB, gid:WITHDRAWAL_GID, stamp, ...plan});
+  } catch (error) {
+    return withdrawalJson_({ok:false, error:String(error.message || error).slice(0, 240)});
+  } finally {
+    if (lock?.hasLock()) lock.releaseLock();
+  }
+}

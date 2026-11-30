@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.0.9
+// @version      2.1.0
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -760,9 +760,418 @@
       for (const [label, action] of [['Вчера','yesterday'],['Сегодня','today'],['Остатки','balance']]) button(root.querySelector('.time'), label, () => location.assign(filterURL(location.href, action)));
       button(root.querySelector('.cancel'), 'Част. Отмена', () => popup(root, 'partial'), 'green');
       button(root.querySelector('.cancel'), 'Полная Отмена', () => popup(root, 'full'), 'red');
+      const collection = document.createElement('div');
+      collection.className = 'group';
+      root.querySelector('.body').append(collection);
+      button(collection, 'Сбор выводов', () => openCollection(root), 'blue');
       document.body.append(host);
     }
     host.shadowRoot.querySelectorAll('.cancel button').forEach(b => { b.disabled = !withdrawalReference(location.pathname); });
+  }
+
+  function collectionRange(choice, from, to, now = Date.now()) {
+    const end = choice === 'custom' ? Date.parse(to) : now;
+    const start = choice === 'custom' ? Date.parse(from) : end - Number(choice) * 3600000;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end || end > now) {
+      throw new Error('Укажите корректный диапазон дат создания.');
+    }
+    return [new Date(start).toISOString(), new Date(end).toISOString()];
+  }
+
+  function collectionPage(href, range, page) {
+    const url = new URL(PATH, href);
+    const current = new URL(href);
+    for (const [key, value] of current.searchParams) {
+      if (/^(brand|brandId|brands)(\[\])?$/.test(key)) url.searchParams.append(key, value);
+    }
+    for (const [key, value] of Object.entries({createdAtFrom: range[0], createdAtTo: range[1], page,
+      size: 25, sort: 'createdAt', order: 'desc', status: 'CLOSED_WITH_BALANCE,PARTIALLY_COVERED'})) {
+      url.searchParams.set(key, value);
+    }
+    return url;
+  }
+
+  function collectionRows(doc, page, origin) {
+    const tables = [...doc.querySelectorAll('table')];
+    const table = tables.find(t => {
+      const labels = [...t.querySelectorAll('thead th')].map(h => normalize(h.innerText).toLowerCase());
+      return ['withdrawal', 'brand', 'status'].every(label => labels.includes(label));
+    });
+    if (!table) return null;
+    const labels = [...table.querySelectorAll('thead th')].map(h => normalize(h.innerText).toLowerCase());
+    const range = doc.body.innerText.match(/(?:^|\n)\s*([\d,]+)\s*[–-]\s*([\d,]+)\s+of\s+([\d,]+)\s*(?:\n|$)/);
+    if (!range) return null;
+    const [first, last, total] = range.slice(1).map(value => Number(value.replace(/,/g, '')));
+    if (total === 0 && first === 0 && last === 0) return {rows: [], total};
+    if (first !== (page - 1) * 25 + 1 || last !== Math.min(page * 25, total)) return null;
+    const rows = [...table.querySelectorAll('tbody tr')].map(tr => {
+      const cell = label => tr.cells[labels.indexOf(label)];
+      const href = cell('withdrawal')?.querySelector('a[href]')?.href;
+      if (!href) return null;
+      const link = new URL(href);
+      const id = withdrawalReference(link.pathname);
+      const project = normalize(cell('brand')?.innerText);
+      const status = normalize(cell('status')?.innerText);
+      if (link.origin !== origin || !id || !project || !/^(partly paid|closed with balance)$/i.test(status)) return null;
+      return {id, href: link.origin + link.pathname, project, status};
+    });
+    return rows.length === last - first + 1 && rows.every(Boolean) ? {rows, total} : null;
+  }
+
+  function collectionTransactionId(id) {
+    return /^CSC-(\d+)-\d+$/i.exec(id)?.[1] ?? (/^\d+$/.test(id) ? id : null);
+  }
+
+  function collectionField(doc, label, valid) {
+    const values = new Set();
+    for (const term of doc.querySelectorAll('dt,[role="term"]')) {
+      if (!label.test(normalize(term.innerText))) continue;
+      const definition = term.nextElementSibling;
+      if (!definition?.matches('dd,[role="definition"]')) continue;
+      const value = normalize(definition.querySelector('a')?.innerText || definition.innerText);
+      if (valid(value)) values.add(value);
+    }
+    return values.size === 1 ? [...values][0] : values.size > 1 ? '' : null;
+  }
+
+  function collectionMerchant(doc) {
+    return collectionField(doc, /^merchant (tx|transaction) id$/i,
+      value => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(value) && !/^(N\/A|None)$/i.test(value));
+  }
+
+  function readCollectionMerchant(readPage, id, href) {
+    const opened = new WeakSet();
+    return readPage(new URL('/frontoffice/transactions/' + id, href), doc => {
+      const value = collectionMerchant(doc);
+      if (value !== null) return value;
+      const toggle = [...doc.querySelectorAll('button,[role="button"]')].find(el => /^additional fields$/i.test(normalize(el.innerText)));
+      if (toggle && toggle.getAttribute('aria-expanded') !== 'true' && !opened.has(toggle)) {
+        opened.add(toggle);
+        toggle.click();
+      }
+      return null;
+    });
+  }
+
+  function collectionReader(signal) {
+    const frame = document.createElement('iframe');
+    frame.title = 'Чтение данных MovePay';
+    // Keep MovePay inside this frame even if a redirect tries to navigate the main page.
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+    frame.style.cssText = 'position:fixed;left:-12000px;width:1600px;height:900px;pointer-events:none';
+    document.body.append(frame);
+    const close = () => frame.remove();
+    signal.addEventListener('abort', close, {once:true});
+    let hasNavigated = false;
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    async function readPage(url, read) {
+      if (hasNavigated) await pause(1000);
+      signal.throwIfAborted();
+      let previousDocument;
+      try { previousDocument = frame.contentDocument; } catch (_) {}
+      hasNavigated = true;
+      frame.src = url.href;
+      let previous, stable = 0;
+      let reachedPage = false;
+      for (let attempt = 0; attempt < 48; attempt++) {
+        signal.throwIfAborted();
+        let doc;
+        try {
+          const actual = new URL(frame.contentWindow.location.href);
+          if (actual.origin === url.origin && actual.pathname === url.pathname &&
+              [...url.searchParams].every(([key, value]) => actual.searchParams.getAll(key).includes(value))) {
+            const currentDocument = frame.contentDocument;
+            if (currentDocument !== previousDocument) doc = currentDocument;
+          }
+        } catch (_) { /* The app may redirect to sign-in. */ }
+        reachedPage ||= Boolean(doc?.body);
+        const result = doc?.body ? read(doc) : null;
+        const signature = result == null ? null : JSON.stringify(result);
+        stable = signature !== null && signature === previous ? stable + 1 : 0;
+        if (stable >= 2) return result;
+        previous = signature;
+        await pause(250);
+      }
+      const error = new Error(reachedPage ? 'Данные не появились за 12 секунд.' : 'Страница не открылась. Проверьте сеанс MovePay.');
+      error.code = reachedPage ? 'fields-timeout' : 'page-timeout';
+      throw error;
+    }
+    return {readPage, close: () => { signal.removeEventListener('abort', close); close(); }};
+  }
+
+  async function scanCollection(href, range, readPage, report) {
+    const scans = [];
+    for (let pass = 1; pass <= 2; pass++) {
+      const records = new Map();
+      let total;
+      for (let page = 1; total === undefined || (page - 1) * 25 < total; page++) {
+        const url = collectionPage(href, range, page);
+        report(`Проверка ${pass}/2 · страница ${page}`);
+        const result = await readPage(url, doc => collectionRows(doc, page, url.origin));
+        total ??= result.total;
+        if (total !== result.total) throw new Error('Список изменился во время чтения. Повторите поиск.');
+        for (const row of result.rows) records.set(row.id, row);
+      }
+      if (records.size !== total) throw new Error('Список изменился или содержит повторы. Повторите поиск.');
+      scans.push(records);
+    }
+    const [before, after] = scans;
+    if (before.size !== after.size || [...after].some(([id, row]) => JSON.stringify(row) !== JSON.stringify(before.get(id)))) {
+      throw new Error('Результаты двух проходов отличаются. Повторите поиск.');
+    }
+    // MovePay returns newest first. Append each batch oldest first in Sheets.
+    return [...after.values()].reverse();
+  }
+
+  function withdrawalSheetRequest(action, rows, stamp) {
+    const endpoint = GM_getValue('withdrawalTestEndpoint', '');
+    const {secret} = GM_getValue('connection', {});
+    if (!endpoint) throw new Error('Укажите адрес Apps Script для выводов через «Подключение таблицы».');
+    if (!secret) throw new Error('Откройте настройки подключения в виджете Payment reviews.');
+    return new Promise((resolve, reject) => GM_xmlhttpRequest({
+      method:'POST', url:endpoint, anonymous:true, timeout:90000,
+      headers:{'Content-Type':'application/json'},
+      data:JSON.stringify({workflow:'withdrawals-test', action, secret, rows, stamp}),
+      onload(response) {
+        try {
+          if (response.status !== 200) throw new Error('Google Apps Script недоступен.');
+          const result = JSON.parse(response.responseText);
+          if (result.workflow !== 'withdrawals-test') {
+            throw new Error('Этот адрес отвечает, но не запущена текущая версия приёмника выводов. Обновите версию развёртывания Apps Script.');
+          }
+          if (!result.ok) throw new Error(result.error || 'Ошибка Google Sheets.');
+          if (result.tab !== 'Джиры Тест' || (!Number.isInteger(result.gid) || result.gid < 0) || !Array.isArray(result.changes) || !result.stamp) throw new Error('Неверный ответ тестовой таблицы.');
+          resolve(result);
+        } catch (error) {
+          reject(error instanceof SyntaxError ? new Error('Проверьте доступ к тестовому Apps Script.') : error);
+        }
+      },
+      onerror:() => reject(new Error('Нет связи с таблицей.')),
+      ontimeout:() => reject(new Error('Нет подтверждения от таблицы. Повторите сверку перед сохранением.'))
+    }));
+  }
+
+  function openCollection(root) {
+    root.querySelector('dialog')?.close();
+    root.querySelector('dialog')?.remove();
+    const dialog = document.createElement('dialog');
+    dialog.style.width = '760px';
+    const backdrop = document.createElement('style');
+    backdrop.textContent = 'dialog.collection-preview::backdrop{background:#0003}';
+    dialog.className = 'collection-preview';
+    dialog.innerHTML = `<h2>Выводы · предпросмотр</h2><label>Создано<select><option value="24">Последние 24 часа</option><option value="12">Последние 12 часов</option><option value="custom">Выбрать даты</option></select></label><div class="grid dates" hidden><label>С<input type="datetime-local" step="1"></label><label>По<input type="datetime-local" step="1"></label></div><p class="zone"></p><div class="row"></div><p class="status" role="status" aria-live="polite"></p><div style="overflow:auto"><table><thead><tr><th>Вывод</th><th>Статус</th><th>Проект</th><th>Айди из фундиста</th></tr></thead><tbody></tbody></table></div>`;
+    const choice = dialog.querySelector('select');
+    const dates = dialog.querySelector('.dates');
+    const [from, to] = dates.querySelectorAll('input');
+    choice.onchange = () => { dates.hidden = choice.value !== 'custom'; dates.style.display = dates.hidden ? 'none' : ''; };
+    choice.onchange();
+    dialog.querySelector('.zone').textContent = `Часовой пояс: ${Intl.DateTimeFormat().resolvedOptions().timeZone}. Используется выбор брендов в MovePay.`;
+    const status = dialog.querySelector('.status');
+    const table = dialog.querySelector('tbody');
+    const controls = dialog.querySelector('.row');
+    dialog.append(backdrop);
+    let run, plan, sheetBusy = false, partial = false, collected = [];
+    const sheetPreview = document.createElement('pre');
+    sheetPreview.hidden = true;
+    controls.after(sheetPreview);
+    function resetPlan() {
+      plan = null;
+      sheetPreview.hidden = true;
+      save.disabled = true;
+      repair.disabled = true;
+    }
+    function renderPlan(result) {
+      const labels = {new:'Добавить', update:'Обновить', same:'Без изменений', conflict:'Проверить'};
+      const fields = {1:'Статус', 2:'Проект', 3:'Merchant TX ID'};
+      const counts = Object.entries(labels).map(([kind, label]) => label + ': ' + result.changes.filter(c => c.kind === kind).length);
+      const lines = result.changes.filter(c => c.kind !== 'same').map(c => {
+        const details = Object.entries(c.fields || {}).map(([k, value]) => {
+          const previous = c.before?.[k];
+          return fields[k] + ' ' + (previous ? previous + ' → ' : '') + value;
+        });
+        if (c.reason) details.push(c.reason);
+        if (c.addLink) details.push('Добавить ссылку в «Вывод»');
+        if (c.jira) details.push('Статус и проект сохранены (есть ссылка в «Жира»)');
+        if (c.warnings?.length) details.push('Проверьте ' + c.warnings.join(', '));
+        return labels[c.kind] + ' · ' + c.id + (c.row ? ' · строка ' + c.row : '') + ' · ' + details.join(' · ');
+      });
+      sheetPreview.textContent = ['Джиры Тест', ...(partial ? ['Неполный сбор. В сверку включены только полученные строки.'] : []), counts.join(' · '),
+        'Старые неполные строки вне текущего набора: ' + (result.repairs?.length || 0), ...lines].join('\n');
+      sheetPreview.hidden = false;
+    }
+    const start = button(controls, 'Собрать', async () => {
+      const controller = new AbortController();
+      run = controller;
+      start.disabled = compare.disabled = true;
+      resetPlan();
+      collected = [];
+      partial = false;
+      table.replaceChildren();
+      let reader;
+      let completed = false;
+      try {
+        const range = collectionRange(choice.value, from.value, to.value);
+        reader = collectionReader(controller.signal);
+        const rows = await scanCollection(location.href, range, reader.readPage, value => { status.textContent = value; });
+        let unresolved = 0;
+        let consecutiveTimeouts = 0;
+        let skipped = 0;
+        for (const [index, row] of rows.entries()) {
+          controller.signal.throwIfAborted();
+          status.textContent = `Merchant TX ID · ${index + 1}/${rows.length}`;
+          const id = collectionTransactionId(row.id);
+          let token = '';
+          let note = 'Неизвестный формат ID';
+          if (consecutiveTimeouts >= 2) {
+            note = 'Не проверено';
+            skipped++;
+          } else if (id) {
+            try {
+              token = await readCollectionMerchant(reader.readPage, id, row.href);
+              consecutiveTimeouts = 0;
+              note = 'Найдены разные Merchant TX ID';
+            } catch (error) {
+              controller.signal.throwIfAborted();
+              if (error.code !== 'fields-timeout' && error.code !== 'page-timeout') throw error;
+              consecutiveTimeouts++;
+              note = error.code === 'page-timeout' ? 'Транзакция не открылась' : 'Поле не появилось за 12 секунд';
+            }
+          }
+          if (!token) unresolved++;
+          collected.push({id:row.id, status:row.status, project:row.project, merchant:token});
+          const line = table.insertRow();
+          const link = document.createElement('a');
+          link.href = row.href;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          link.textContent = row.id;
+          line.insertCell().append(link);
+          for (const value of [row.status, row.project, token || note]) line.insertCell().textContent = value;
+        }
+        status.textContent = `Найдено: ${rows.length} · без Merchant TX ID: ${unresolved}` +
+          (skipped ? ` · Поиск остановлен после двух сбоев подряд. Не проверено: ${skipped}.` : '');
+        completed = true;
+      } catch (error) {
+        partial = collected.length > 0;
+        status.textContent = (controller.signal.aborted ? 'Сбор остановлен.' : error.message) +
+          (partial ? ` Неполный сбор: можно сверить полученные строки (${collected.length}).` : '');
+      } finally {
+        reader?.close();
+        run = null;
+        start.disabled = false;
+        compare.disabled = !completed && !partial;
+      }
+    }, 'blue');
+    const compare = button(controls, 'Сверить с Джиры Тест', async () => {
+      if (sheetBusy || run) return;
+      resetPlan();
+      sheetBusy = start.disabled = compare.disabled = true;
+      try {
+        status.textContent = 'Сверка с «Джиры Тест»…';
+        const result = await withdrawalSheetRequest('preview', collected);
+        renderPlan(result);
+        plan = result;
+        save.disabled = !result.changes.some(c => c.kind === 'new' || c.kind === 'update');
+        repair.disabled = !result.repairs?.length;
+        status.textContent = 'Проверьте изменения перед сохранением.';
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        sheetBusy = start.disabled = compare.disabled = false;
+      }
+    });
+    compare.disabled = true;
+    compare.title = 'Запустите сбор, чтобы сверить найденные строки с таблицей.';
+    const repair = button(controls, 'Проверить старые строки', async () => {
+      if (sheetBusy || run || !plan?.repairs?.length) return;
+      const candidates = plan.repairs.slice(0, Math.max(0, Math.min(25, 1000 - collected.length)));
+      if (!candidates.length) { status.textContent = 'Для проверки старых строк сократите текущий диапазон.'; return; }
+      resetPlan();
+      run = new AbortController();
+      const {signal} = run;
+      start.disabled = compare.disabled = true;
+      let reader, consecutiveTimeouts = 0;
+      const results = [];
+      try {
+        reader = collectionReader(signal);
+        for (const [index, candidate] of candidates.entries()) {
+          status.textContent = `Старые строки · ${index + 1}/${candidates.length}`;
+          const {id} = candidate;
+          const detail = new URL(PATH + '/' + encodeURIComponent(id), location.href);
+          let project = '', merchant = '';
+          let timedOut = false;
+          const recordTimeout = error => {
+            signal.throwIfAborted();
+            if (!['fields-timeout','page-timeout'].includes(error.code)) throw error;
+            timedOut = true;
+          };
+          if (candidate.project) {
+            try {
+              project = await reader.readPage(detail, doc =>
+                collectionField(doc, /^brand$/i, value => /^[A-Za-z][A-Za-z0-9 ()-]{0,49}$/.test(value)));
+            } catch (error) { recordTimeout(error); }
+          }
+          if (candidate.merchant) {
+            try {
+              const transaction = collectionTransactionId(id);
+              if (transaction) merchant = await readCollectionMerchant(reader.readPage, transaction, detail.href);
+            } catch (error) { recordTimeout(error); }
+          }
+          if (project || merchant) results.push({id, project, merchant});
+          consecutiveTimeouts = timedOut ? consecutiveTimeouts + 1 : 0;
+          if (consecutiveTimeouts >= 2) break;
+        }
+        collected.push(...results);
+        status.textContent = `Найдены данные для ${results.length} старых строк. Запустите сверку ещё раз.`;
+      } catch (error) {
+        status.textContent = signal.aborted ? 'Проверка старых строк остановлена.' : error.message;
+      } finally {
+        reader?.close();
+        run = null;
+        start.disabled = compare.disabled = false;
+      }
+    });
+    repair.disabled = true;
+    const save = button(controls, 'Сохранить в Джиры Тест', async () => {
+      if (!plan || sheetBusy || run) return;
+      const {stamp} = plan;
+      plan = null;
+      repair.disabled = true;
+      sheetBusy = save.disabled = start.disabled = compare.disabled = true;
+      try {
+        status.textContent = 'Сохранение в «Джиры Тест»…';
+        const result = await withdrawalSheetRequest('save', collected, stamp);
+        renderPlan(result);
+        status.textContent = 'Сохранено в «Джиры Тест».';
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        sheetBusy = start.disabled = compare.disabled = false;
+      }
+    }, 'green');
+    save.disabled = true;
+    button(controls, 'Подключение таблицы', () => {
+      if (sheetBusy || run) return;
+      const review = GM_getValue('connection', {});
+      const previous = GM_getValue('withdrawalTestEndpoint', '') ||
+        GM_getValue('withdrawalTestConnection', {}).endpoint || '';
+      const input = prompt('Адрес отдельного Apps Script для выводов (оканчивается на /exec)', previous);
+      if (input === null) return;
+      const endpoint = input.trim();
+      if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(endpoint) || endpoint === review.endpoint) {
+        status.textContent = 'Укажите отдельный адрес для выводов, оканчивающийся на /exec.';
+        return;
+      }
+      GM_setValue('withdrawalTestEndpoint', endpoint);
+      resetPlan();
+      status.textContent = review.secret ? 'Адрес выводов сохранён. Используется ключ Payment reviews.'
+        : 'Адрес выводов сохранён. Добавьте существующий ключ через настройки Payment reviews.';
+    });
+    button(controls, 'Стоп', () => run?.abort());
+    button(controls, 'Закрыть', () => dialog.close());
+    dialog.addEventListener('close', () => { run?.abort(); dialog.remove(); });
+    root.append(dialog);
+    dialog.showModal();
   }
 
   function cleanLabel(s) {
