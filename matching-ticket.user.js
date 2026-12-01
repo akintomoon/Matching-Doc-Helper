@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.1.0
+// @version      2.1.3
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -613,8 +613,8 @@
   }
 
   // Read only a small label/value container; never take values from the bids table.
-  function readLabel(label) {
-    const labels = [...document.querySelectorAll('span,div,dt,label,p')].filter(e =>
+  function readLabel(label, doc = document) {
+    const labels = [...doc.querySelectorAll('span,div,dt,label,p')].filter(e =>
       visible(e) && normalize(e.textContent) === label && !e.closest('table,#' + ID));
     const values = new Set();
     for (const el of labels) {
@@ -778,6 +778,8 @@
     return [new Date(start).toISOString(), new Date(end).toISOString()];
   }
 
+  const COLLECTION_PAGE_SIZE = 100;
+
   function collectionPage(href, range, page) {
     const url = new URL(PATH, href);
     const current = new URL(href);
@@ -785,7 +787,7 @@
       if (/^(brand|brandId|brands)(\[\])?$/.test(key)) url.searchParams.append(key, value);
     }
     for (const [key, value] of Object.entries({createdAtFrom: range[0], createdAtTo: range[1], page,
-      size: 25, sort: 'createdAt', order: 'desc', status: 'CLOSED_WITH_BALANCE,PARTIALLY_COVERED'})) {
+      size: COLLECTION_PAGE_SIZE, sort: 'createdAt', order: 'desc', status: 'CLOSED_WITH_BALANCE,PARTIALLY_COVERED'})) {
       url.searchParams.set(key, value);
     }
     return url;
@@ -803,7 +805,7 @@
     if (!range) return null;
     const [first, last, total] = range.slice(1).map(value => Number(value.replace(/,/g, '')));
     if (total === 0 && first === 0 && last === 0) return {rows: [], total};
-    if (first !== (page - 1) * 25 + 1 || last !== Math.min(page * 25, total)) return null;
+    if (first !== (page - 1) * COLLECTION_PAGE_SIZE + 1 || last !== Math.min(page * COLLECTION_PAGE_SIZE, total)) return null;
     const rows = [...table.querySelectorAll('tbody tr')].map(tr => {
       const cell = label => tr.cells[labels.indexOf(label)];
       const href = cell('withdrawal')?.querySelector('a[href]')?.href;
@@ -851,6 +853,21 @@
       }
       return null;
     });
+  }
+
+  async function readCollectionAmounts(readPage, url) {
+    let requested = '', paid = '';
+    try {
+      return await readPage(url, doc => {
+        const read = label => readLabel(label, doc);
+        try { requested = amount(money(read('Amount'))); } catch { requested = ''; }
+        paid = approvedAmount(read);
+        return requested && paid ? {requested, paid} : null;
+      });
+    } catch (error) {
+      if (!['fields-timeout','page-timeout'].includes(error.code)) throw error;
+      return {requested, paid};
+    }
   }
 
   function collectionReader(signal) {
@@ -904,7 +921,7 @@
     for (let pass = 1; pass <= 2; pass++) {
       const records = new Map();
       let total;
-      for (let page = 1; total === undefined || (page - 1) * 25 < total; page++) {
+      for (let page = 1; total === undefined || (page - 1) * COLLECTION_PAGE_SIZE < total; page++) {
         const url = collectionPage(href, range, page);
         report(`Проверка ${pass}/2 · страница ${page}`);
         const result = await readPage(url, doc => collectionRows(doc, page, url.origin));
@@ -940,6 +957,7 @@
             throw new Error('Этот адрес отвечает, но не запущена текущая версия приёмника выводов. Обновите версию развёртывания Apps Script.');
           }
           if (!result.ok) throw new Error(result.error || 'Ошибка Google Sheets.');
+          if (!result.amountColumns) throw new Error('Обновите приёмник выводов для сохранения сумм.');
           if (result.tab !== 'Джиры Тест' || (!Number.isInteger(result.gid) || result.gid < 0) || !Array.isArray(result.changes) || !result.stamp) throw new Error('Неверный ответ тестовой таблицы.');
           resolve(result);
         } catch (error) {
@@ -959,7 +977,7 @@
     const backdrop = document.createElement('style');
     backdrop.textContent = 'dialog.collection-preview::backdrop{background:#0003}';
     dialog.className = 'collection-preview';
-    dialog.innerHTML = `<h2>Выводы · предпросмотр</h2><label>Создано<select><option value="24">Последние 24 часа</option><option value="12">Последние 12 часов</option><option value="custom">Выбрать даты</option></select></label><div class="grid dates" hidden><label>С<input type="datetime-local" step="1"></label><label>По<input type="datetime-local" step="1"></label></div><p class="zone"></p><div class="row"></div><p class="status" role="status" aria-live="polite"></p><div style="overflow:auto"><table><thead><tr><th>Вывод</th><th>Статус</th><th>Проект</th><th>Айди из фундиста</th></tr></thead><tbody></tbody></table></div>`;
+    dialog.innerHTML = `<h2>Выводы · предпросмотр</h2><label>Создано<select><option value="24">Последние 24 часа</option><option value="12">Последние 12 часов</option><option value="custom">Выбрать даты</option></select></label><div class="grid dates" hidden><label>С<input type="datetime-local" step="1"></label><label>По<input type="datetime-local" step="1"></label></div><p class="zone"></p><div class="row"></div><p class="status" role="status" aria-live="polite"></p><div style="overflow:auto"><table><thead><tr><th>Вывод</th><th>Статус</th><th>Проект</th><th>Айди из фундиста</th><th>Общая сумма</th><th>Выплаченная сумма</th></tr></thead><tbody></tbody></table></div>`;
     const choice = dialog.querySelector('select');
     const dates = dialog.querySelector('.dates');
     const [from, to] = dates.querySelectorAll('input');
@@ -982,7 +1000,7 @@
     }
     function renderPlan(result) {
       const labels = {new:'Добавить', update:'Обновить', same:'Без изменений', conflict:'Проверить'};
-      const fields = {1:'Статус', 2:'Проект', 3:'Merchant TX ID'};
+      const fields = {1:'Статус', 2:'Проект', 3:'Merchant TX ID', 6:'Общая сумма', 7:'Выплаченная сумма'};
       const counts = Object.entries(labels).map(([kind, label]) => label + ': ' + result.changes.filter(c => c.kind === kind).length);
       const lines = result.changes.filter(c => c.kind !== 'same').map(c => {
         const details = Object.entries(c.fields || {}).map(([k, value]) => {
@@ -1016,16 +1034,19 @@
         let unresolved = 0;
         let consecutiveTimeouts = 0;
         let skipped = 0;
+        let missingAmounts = 0;
         for (const [index, row] of rows.entries()) {
           controller.signal.throwIfAborted();
-          status.textContent = `Merchant TX ID · ${index + 1}/${rows.length}`;
+          status.textContent = `Проверка вывода · ${index + 1}/${rows.length}`;
           const id = collectionTransactionId(row.id);
           let token = '';
           let note = 'Неизвестный формат ID';
+          let amounts = {requested:'', paid:''};
           if (consecutiveTimeouts >= 2) {
             note = 'Не проверено';
             skipped++;
           } else if (id) {
+            amounts = await readCollectionAmounts(reader.readPage, new URL(row.href));
             try {
               token = await readCollectionMerchant(reader.readPage, id, row.href);
               consecutiveTimeouts = 0;
@@ -1038,7 +1059,8 @@
             }
           }
           if (!token) unresolved++;
-          collected.push({id:row.id, status:row.status, project:row.project, merchant:token});
+          if (!amounts.requested || !amounts.paid) missingAmounts++;
+          collected.push({id:row.id, status:row.status, project:row.project, merchant:token, ...amounts});
           const line = table.insertRow();
           const link = document.createElement('a');
           link.href = row.href;
@@ -1046,9 +1068,9 @@
           link.rel = 'noopener';
           link.textContent = row.id;
           line.insertCell().append(link);
-          for (const value of [row.status, row.project, token || note]) line.insertCell().textContent = value;
+          for (const value of [row.status, row.project, token || note, amounts.requested || '—', amounts.paid || '—']) line.insertCell().textContent = value;
         }
-        status.textContent = `Найдено: ${rows.length} · без Merchant TX ID: ${unresolved}` +
+        status.textContent = `Найдено: ${rows.length} · без Merchant TX ID: ${unresolved} · с неполными суммами: ${missingAmounts}` +
           (skipped ? ` · Поиск остановлен после двух сбоев подряд. Не проверено: ${skipped}.` : '');
         completed = true;
       } catch (error) {
@@ -1117,7 +1139,8 @@
               if (transaction) merchant = await readCollectionMerchant(reader.readPage, transaction, detail.href);
             } catch (error) { recordTimeout(error); }
           }
-          if (project || merchant) results.push({id, project, merchant});
+          const amounts = candidate.amounts ? await readCollectionAmounts(reader.readPage, detail) : {};
+          if (project || merchant || amounts.requested || amounts.paid) results.push({id, project, merchant, ...amounts});
           consecutiveTimeouts = timedOut ? consecutiveTimeouts + 1 : 0;
           if (consecutiveTimeouts >= 2) break;
         }
