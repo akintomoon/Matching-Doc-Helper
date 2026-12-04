@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.1.3
+// @version      2.1.5
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -1323,3 +1323,141 @@
   else if (location.hostname === 'backoffice.kent.casino' || Object.values(BO_HOSTS).some(host => location.hostname === host + '.boadmin.org')) startBoVip();
   else { sync(); setInterval(sync, 700); }
 })();
+
+
+// Dashboard Calculator: read-only module for the existing withdrawal widget.
+(() => {
+'use strict';
+const PATH='/frontoffice/matching/withdrawals', HOST='matching-withdrawals-helper', SIZE=100, MIN=60000;
+const norm=x=>String(x??'').replace(/\s+/g,' ').trim();
+const txt=x=>norm(x?.innerText??x?.textContent);
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+const active=()=>location.pathname.replace(/\/$/,'')===PATH;
+const status=x=>{x=norm(x).toLowerCase().replace(/_/g,' ');return x==='open'?'open':/^(partly paid|partially paid|partially covered)$/.test(x)?'partial':null;};
+function money(x,c='RUB'){
+ const m=norm(x).match(/^(\d[\d., ]*)\s*([A-Z]{3}|₽|€|\$)?$/i);if(!m)return null;
+ let n=m[1].trim(), d=n.match(/[.,](\d{1,2})$/);if(d)n=n.slice(0,d.index);
+ if(!/^(?:\d+|\d{1,3}(?:[., ]\d{3})+)$/.test(n))return null;
+ const v=Number(n.replace(/\D/g,''))*100+Number((d?.[1]||'').padEnd(2,'0'));
+ return Number.isSafeInteger(v)?{v,c:({'₽':'RUB','€':'EUR','$':'USD'})[m[2]]||m[2]?.toUpperCase()||c}:null;
+}
+function stamp(cell,now,deadline){
+ const val=txt(cell), attrs=[cell,...cell.querySelectorAll('[title],[aria-label],[datetime],time')];
+ for(const s of [...attrs.flatMap(e=>['datetime','title','aria-label'].map(a=>norm(e.getAttribute(a)))),val]){
+   const m=s.match(/\b(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(Z|[+-]\d\d:?\d\d|\s+UTC)?\b/i);
+   if(m){const t=Date.parse(m[1]+'T'+m[2]+(m[3]?.trim().toUpperCase()==='UTC'?'Z':m[3]||''));if(Number.isFinite(t))return t;}
+ }
+ if(deadline){
+   if(/^(expired|overdue)$/i.test(val))return now;
+   const m=val.match(/^(\d\d):([0-5]\d)(?::([0-5]\d))?$/);
+   if(m&&+m[1]<24){const d=new Date(now);d.setHours(+m[1],+m[2],+(m[3]||0),0);const delta=d-now;if(delta < -12*60*MIN)d.setDate(d.getDate()+1);if(delta > 12*60*MIN)d.setDate(d.getDate()-1);return +d;}
+ }else{
+   if(/^(just )?now$/i.test(val))return now;
+   if(/ago$/i.test(val)){let n=0,found=false;for(const m of val.matchAll(/(\d+)\s*(days?|hours?|minutes?|seconds?)/gi)){n+=+m[1]*({d:1440,h:60,m:1,s:1/60})[m[2][0].toLowerCase()];found=true;}if(found)return now-n*MIN;}
+ }
+ return null;
+}
+function parse(doc,page,url){
+ const names=['withdrawal','brand','amount','paid by parts','status','deadline','created'];
+ let table,head;
+ for(const t of doc.querySelectorAll('table')){const h=[...t.querySelectorAll('thead th')].map(x=>txt(x).toLowerCase());if(names.every(k=>h.includes(k))){table=t;head=h;break;}}
+ if(!table)return null;
+ const m=doc.body.innerText.match(/(?:^|\n)\s*([\d,]+)\s*[-–—]\s*([\d,]+)\s+of\s+([\d,]+)\s*(?=\n|$)/i);
+ if(!m)return null;
+ const [a,b,n]=m.slice(1).map(x=>+x.replace(/,/g,''));const rows=[...table.querySelectorAll('tbody tr')];
+ if(!n&&!a&&!b&&!rows.some(x=>x.querySelector('a[href]')))return {n,rows:[]};
+ if(a!==(page-1)*SIZE+1||b!==Math.min(n,page*SIZE)||rows.length!==b-a+1)return null;
+ const out=[],now=Date.now();
+ for(const tr of rows){
+   const c=k=>tr.cells[head.indexOf(k)];const link=c('withdrawal')?.querySelector('a[href]');const s=status(txt(c('status')));if(!link||!s)return null;
+   const u=new URL(link.getAttribute('href'),url);if(u.origin!==url.origin||!u.pathname.startsWith(PATH+'/'))return null;
+   const gross=money(txt(c('amount'))), paid=gross&&money(txt(c('paid by parts')),gross.c);
+   const net=s==='open'?gross:gross&&paid&&gross.c===paid.c&&paid.v<=gross.v?{v:gross.v-paid.v,c:gross.c}:null;
+   out.push({id:u.pathname,s,brand:txt(c('brand')).toLowerCase()||'unknown',gross:txt(c('amount')),paid:txt(c('paid by parts')),net,end:stamp(c('deadline'),now,true),created:stamp(c('created'),now,false)});
+ }
+ return {n,rows:out};
+}
+async function scan(signal,report){
+ const f=document.createElement('iframe');f.title='Read-only withdrawals';f.tabIndex=-1;f.setAttribute('aria-hidden','true');f.setAttribute('sandbox','allow-scripts allow-same-origin');
+ f.style.cssText='position:fixed;left:-12000px;top:0;width:1700px;height:900px;pointer-events:none';document.body.append(f);
+ try{
+   let total;const rows=new Map();
+   for(let p=1;total===undefined||(p-1)*SIZE<total;p++){
+     signal.throwIfAborted();const u=new URL(PATH,location.origin);
+     u.search=new URLSearchParams({page:p,size:SIZE,sort:'createdAt',order:'desc',status:'OPEN,PARTIALLY_COVERED'});
+     const old=f.contentDocument;f.src=u.href;report('Reading page '+p+(total?' of '+Math.ceil(total/SIZE):'')+'…');
+     let result,key='',stable=0;
+     for(let i=0;i<60;i++){
+       await pause(250);signal.throwIfAborted();let doc,actual;
+       try{doc=f.contentDocument;actual=new URL(f.contentWindow.location.href);}catch{continue;}
+       if(!doc?.body||doc===old||actual.origin!==u.origin||actual.pathname!==u.pathname||![...u.searchParams].every(([k,v])=>actual.searchParams.get(k)===v))continue;
+       const x=parse(doc,p,u);const k=x?JSON.stringify([x.n,x.rows.map(r=>[r.id,r.s,r.brand,r.gross,r.paid])]):'';
+       stable=k&&k===key?stable+1:0;key=k;if(stable>=2){result=x;break;}
+     }
+     if(!result)throw Error('Could not verify MovePay page '+p+'. No partial totals shown.');
+     total??=result.n;
+     if(total>10000)throw Error('Queue exceeds 10,000 rows. No partial totals shown.');
+     if(total!==result.n||result.rows.some(r=>rows.has(r.id)))throw Error('The queue changed during the scan. Try Refresh.');
+     for(const r of result.rows)rows.set(r.id,r);
+   }
+   if(rows.size!==total)throw Error('The scanned count did not match the list. Try Refresh.');
+   return [...rows.values()];
+ }finally{f.remove();}
+}
+const nfmt=new Intl.NumberFormat('en-US',{maximumFractionDigits:2});
+const bucket=()=>({count:0,open:0,partial:0,missing:0,sum:new Map()});
+function add(g,r){g.count++;g[r.s]++;if(r.net)g.sum.set(r.net.c,(g.sum.get(r.net.c)||0)+r.net.v);else g.missing++;}
+const moneyText=g=>g.sum.size?[...g.sum].sort().map(([c,n])=>nfmt.format(n/100)+' '+c).join(' + ')+(g.missing?' + unknown':''):g.missing?'Unknown':'0';
+const make=(tag,value,kind)=>{const e=document.createElement(tag);if(value!==undefined)e.textContent=value;if(kind)e.className=kind;return e;};
+const shell=make('div');shell.id='moon-helper-dashboard-calculator-app';const root=shell.attachShadow({mode:'open'}), dialog=make('dialog');
+root.append(make('style','dialog{color-scheme:dark;font:14px system-ui;color:#edf4ff;background:#121827;border:1px solid #445478;border-radius:19px;width:min(800px,calc(100vw - 35px));max-height:88vh;padding:0;overflow:auto;box-shadow:0 25px 100px #0009}dialog::backdrop{background:#080d1bb9;backdrop-filter:blur(3px)}header{padding:22px;background:linear-gradient(130deg,#25395e,#261e46);border-bottom:1px solid #405074}small,p{color:#b3c4e6}small{font-weight:750;letter-spacing:.14em}h2,h3,p{margin:0}h2{font-size:27px;margin:4px 0 8px}main{padding:18px 22px}.actions{display:flex;gap:8px;margin-top:12px}button{font:inherit;padding:6px 11px;border:1px solid #6687b1;border-radius:8px;background:#3f568e;color:white;cursor:pointer}button:disabled{opacity:.55}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:14px 0}.card,section{border-radius:12px;padding:10px 12px;background:#1b2841;border:1px solid #374b6c}.card strong{display:block;font-size:23px;color:#c7e9ff}.card span{color:#c7d4eb}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:9px}section{margin:8px 0;overflow:auto}table{width:100%;border-collapse:collapse;margin-top:6px;font-variant-numeric:tabular-nums}td,th{padding:5px;border-bottom:1px solid #344463;text-align:right}td:first-child,th:first-child{text-align:left}th{font-size:11px;color:#adbfdf}.foot{font-size:12px;margin-top:9px}.warn{color:#ffd395}'),dialog);
+const hero=make('header'), actions=make('div',undefined,'actions'), refresh=make('button','Refresh scan'), close=make('button','Close');
+actions.append(refresh,close);hero.append(make('small','MOON / MATCHING WITHDRAWALS'),make('h2','Dashboard Calculator'),make('p','Open and partly paid · Read-only snapshot'),actions);
+const main=make('main'), message=make('p'), result=make('div');message.setAttribute('role','status');main.append(message,result);dialog.append(hero,main);
+function panel(title,headers,rows){const p=make('section'),t=make('table'),h=make('tr');headers.forEach(s=>h.append(make('th',s)));t.append(h);for(const row of rows){const tr=make('tr');row.forEach(x=>tr.append(make('td',x)));t.append(tr);}p.append(make('h3',title),t);return p;}
+function render(rows){
+ const now=Date.now(),all=bucket(),open=bucket(),partial=bucket(),brands=new Map();
+ const deadlines=['Expired or due now','0–15 min','>15–30 min','>30–60 min','>60–120 min','More than 2 hours','Unknown deadline'];
+ const ages=['0–30 min','>30–60 min','>60–120 min','More than 2 hours old','Unknown creation time'];
+ const time=deadlines.map(bucket),age=ages.map(bucket);
+ for(const r of rows){
+   add(all,r);add(r.s==='open'?open:partial,r);if(!brands.has(r.brand))brands.set(r.brand,bucket());add(brands.get(r.brand),r);
+   const d=(r.end-now)/MIN,a=(now-r.created)/MIN;
+   add(time[r.end===null?6:d<=0?0:d<=15?1:d<=30?2:d<=60?3:d<=120?4:5],r);
+   add(age[r.created===null||a< -1?4:a<=30?0:a<=60?1:a<=120?2:3],r);
+ }
+ const cards=make('div',undefined,'cards');
+ for(const [name,g] of [['Total outstanding',all],['Open',open],['Partly paid',partial],['More than 2 hours left',time[5]]]){const c=make('div',undefined,'card');c.append(make('span',name),make('strong',nfmt.format(g.count)),make('span',moneyText(g)));cards.append(c);}
+ const tableRows=(names,groups)=>names.map((n,i)=>[n,groups[i].count,moneyText(groups[i])]);
+ const grid=make('div',undefined,'grid');grid.append(panel('Time left until deadline',['Window','Count','Outstanding'],tableRows(deadlines,time)),panel('Time since creation',['Window','Count','Outstanding'],tableRows(ages,age)));
+ const brandRows=[...brands].sort((a,b)=>b[1].count-a[1].count||a[0].localeCompare(b[0])).map(([name,g])=>[name,g.count,g.open,g.partial,moneyText(g)]);
+ result.append(cards,grid,panel('By brand',['Brand','Total','Open','Partly paid','Outstanding'],brandRows));
+ if(all.missing)result.append(make('p',all.missing+' unreadable or inconsistent amount(s) are counted but excluded from money totals.','foot warn'));
+ result.append(make('p','All brands and creation dates. Partly paid = Amount minus Paid by parts. Zero amounts are included. No data is exported or written.','foot'));
+ message.textContent='Snapshot at '+new Date(now).toLocaleTimeString()+' · '+rows.length+' withdrawals';
+}
+let run;
+async function load(){
+ if(run)return;const ctl=new AbortController();run=ctl;result.replaceChildren();message.className='';refresh.disabled=true;
+ try{const rows=await scan(ctl.signal,s=>message.textContent=s);if(!ctl.signal.aborted)render(rows);}
+ catch(e){if(!ctl.signal.aborted){message.className='warn';message.textContent=e.message;}}
+ finally{if(run===ctl){run=null;refresh.disabled=false;}}
+}
+function open(){if(!active())return;sync();if(!dialog.open){dialog.showModal();load();}}
+refresh.onclick=load;close.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{if(!dialog.open)run?.abort();});
+const launch=make('button','Dashboard Calculator');
+launch.type='button';launch.setAttribute('aria-haspopup','dialog');launch.onclick=open;
+launch.style.cssText='background:#5948a0;color:#fff;border:1px solid #a490f2;border-radius:7px;padding:5px 9px;cursor:pointer';
+function sync(){
+ if(!active()){if(dialog.open)dialog.close();run?.abort();launch.remove();shell.remove();return;}
+ const target=document.getElementById(HOST)?.shadowRoot?.querySelector('.body');
+ if(!target){if(dialog.open)dialog.close();run?.abort();launch.remove();shell.remove();return;}
+ if(!shell.isConnected)document.body.append(shell);
+ if(!launch.isConnected){
+   const collect=[...target.querySelectorAll('button')].find(b=>b.textContent.trim()==='Сбор выводов');
+   if(collect?.parentElement)collect.parentElement.append(launch);else target.append(launch);
+ }
+}
+sync();setInterval(sync,500);
+})();
+// End integrated Dashboard Calculator.
