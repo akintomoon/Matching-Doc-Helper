@@ -1,20 +1,20 @@
-# Moon - Matching Helper — 2.1.0
+# Moon - Matching Helper — 2.1.6
 
-One Tampermonkey script for Payment reviews → your configured Google Sheet, withdrawal time filters, Jira cancellation drafts, and optional BO VIP checks.
+One Tampermonkey script for payment reviews, withdrawals, Dashboard Calculator, and Jira cancellation drafts.
 
-## Updating to 2.1.0
+## Operators: update to 2.1.6
 
-1. Update the existing Tampermonkey entry using [matching-ticket.user.js](https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js), then refresh MovePay. The script name, namespace and saved Payment reviews connection stay the same.
-2. On Withdrawals, open **Сбор выводов → Подключение таблицы** and enter the separate withdrawal web app URL ending in `/exec` provided by the receiver owner. The widget uses the key already saved in Payment reviews.
-3. Choose **Last 12 hours**, **Last 24 hours**, or a custom **Created** range. Click **Собрать → Сверить с Джиры Тест**, review the changes, then click **Сохранить в Джиры Тест**.
+1. In Tampermonkey, check for updates on your existing **Moon - Matching Helper** entry. You can also open the [install/update link](https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js). Update the same entry to keep your saved connection. If you installed the private 2.1.4 build with updates disabled, replace the code in that entry with the new script instead of adding a second copy.
+2. Refresh MovePay. In **Withdrawals → Сбор выводов**, choose the creation dates, click **Собрать**, then **Сверить с Джиры Тест**. Review **Пропустить (K)** and **Выделить красным в A** before saving. On save, Column K matches are never added or updated; existing matches in Column A are highlighted red without changing their values.
+3. If the helper cannot confirm Column K, stop and ask the withdrawal receiver owner to update the deployment. Do not use an older collector to bypass this check. Dashboard Calculator and Payment reviews do not depend on this withdrawal receiver.
 
-The widget reads **Partly paid** and **Closed with balance** across all pages. Each appended batch runs from oldest to newest. Existing IDs are matched in place, ambiguous CSC and numeric aliases are flagged, and plain IDs are linked to their MovePay withdrawal pages. Rows with a Jira link keep their status, project and Jira entry. The receiver can fill a blank Fundist Merchant TX ID on those rows. **Проверить старые строки** checks up to 25 incomplete rows outside the current scan.
+## Withdrawal receiver owner: one-time setup before rollout
 
-### Setup for the receiver owner
-
-- Update the existing withdrawal Apps Script deployment using [Google-Sheets-Withdrawals.gs](Google-Sheets-Withdrawals.gs). Keep it separate from the review receiver. Copy the code into the withdrawal project and retain its configured spreadsheet ID and tab gid in `WITHDRAWAL_BOOK` and `WITHDRAWAL_GID`. The destination tab is **Джиры Тест**.
-- The required headers are **Вывод | Статус | Проект | Айди из фундиста | Жира | Зачислено?**. The withdrawal project's `MATCHING_SECRET` script property uses the same value as the existing review project. Keep the key private.
-- Run `setup` to check the destination and key, then deploy a new version of the existing withdrawal web app. Share the withdrawal `/exec` URL with operators through your usual internal channel.
+1. Keep the withdrawal receiver separate from Payment reviews. Back up the current withdrawal Apps Script and note its existing spreadsheet ID and destination tab gid.
+2. Use [Google-Sheets-Withdrawals.gs](Google-Sheets-Withdrawals.gs), keeping the existing spreadsheet ID in `WITHDRAWAL_BOOK`, tab gid in `WITHDRAWAL_GID`, and existing `MATCHING_SECRET` script property. Leave the Payment reviews project untouched.
+3. In **Джиры Тест**, put the **Вывод** header in A and keep these other headers before K: **Статус**, **Проект**, **Айди из фундиста**, **Жира**, **Общая сумма**, **Выплаченная сумма**. **Зачислено?** is optional. Keep processed IDs as plain text in K, one per cell. An optional **Исключения** header can go in K1. An empty list or an invalid entry blocks saving; matching IDs are compared by full token and by the shared numeric core of CSC tokens.
+4. Run `setup` to check headers, Column K, and the key. Deploy a new version of the **existing** withdrawal web app to keep the same `/exec` URL. Only the owner does this; operators should not need to re-enter their keys.
+5. Open **Сбор выводов → Сверить с Джиры Тест** without collecting rows to check the K count and existing A matches without changing the sheet. Start with a read-only preview before the first save.
 
 ## Previous update: 2.0.9
 

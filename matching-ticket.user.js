@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.1.5
+// @version      2.1.6
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -948,7 +948,7 @@
     return new Promise((resolve, reject) => GM_xmlhttpRequest({
       method:'POST', url:endpoint, anonymous:true, timeout:90000,
       headers:{'Content-Type':'application/json'},
-      data:JSON.stringify({workflow:'withdrawals-test', action, secret, rows, stamp}),
+      data:JSON.stringify({workflow:'withdrawals-test', exclusionColumn:'K', action, secret, rows, stamp}),
       onload(response) {
         try {
           if (response.status !== 200) throw new Error('Google Apps Script недоступен.');
@@ -957,6 +957,9 @@
             throw new Error('Этот адрес отвечает, но не запущена текущая версия приёмника выводов. Обновите версию развёртывания Apps Script.');
           }
           if (!result.ok) throw new Error(result.error || 'Ошибка Google Sheets.');
+          if (result.exclusionColumn !== 'K' || !Number.isInteger(result.exclusionCount) || result.exclusionCount < 1) {
+            throw new Error('Колонка K не подтверждена. Разверните новую версию Apps Script для выводов.');
+          }
           if (!result.amountColumns) throw new Error('Обновите приёмник выводов для сохранения сумм.');
           if (result.tab !== 'Джиры Тест' || (!Number.isInteger(result.gid) || result.gid < 0) || !Array.isArray(result.changes) || !result.stamp) throw new Error('Неверный ответ тестовой таблицы.');
           resolve(result);
@@ -999,7 +1002,7 @@
       repair.disabled = true;
     }
     function renderPlan(result) {
-      const labels = {new:'Добавить', update:'Обновить', same:'Без изменений', conflict:'Проверить'};
+      const labels = {new:'Добавить', update:'Обновить', same:'Без изменений', conflict:'Проверить', excluded:'Пропустить (K)', blockedExisting:'Выделить красным в A'};
       const fields = {1:'Статус', 2:'Проект', 3:'Merchant TX ID', 6:'Общая сумма', 7:'Выплаченная сумма'};
       const counts = Object.entries(labels).map(([kind, label]) => label + ': ' + result.changes.filter(c => c.kind === kind).length);
       const lines = result.changes.filter(c => c.kind !== 'same').map(c => {
@@ -1013,7 +1016,7 @@
         if (c.warnings?.length) details.push('Проверьте ' + c.warnings.join(', '));
         return labels[c.kind] + ' · ' + c.id + (c.row ? ' · строка ' + c.row : '') + ' · ' + details.join(' · ');
       });
-      sheetPreview.textContent = ['Джиры Тест', ...(partial ? ['Неполный сбор. В сверку включены только полученные строки.'] : []), counts.join(' · '),
+      sheetPreview.textContent = ['Джиры Тест', ...(partial ? ['Неполный сбор. В сверку включены только полученные строки.'] : []), 'ID в колонке K: ' + result.exclusionCount, counts.join(' · '),
         'Старые неполные строки вне текущего набора: ' + (result.repairs?.length || 0), ...lines].join('\n');
       sheetPreview.hidden = false;
     }
@@ -1093,7 +1096,7 @@
         const result = await withdrawalSheetRequest('preview', collected);
         renderPlan(result);
         plan = result;
-        save.disabled = !result.changes.some(c => c.kind === 'new' || c.kind === 'update');
+        save.disabled = !result.changes.some(c => ['new','update','blockedExisting'].includes(c.kind));
         repair.disabled = !result.repairs?.length;
         status.textContent = 'Проверьте изменения перед сохранением.';
       } catch (error) {
@@ -1102,8 +1105,7 @@
         sheetBusy = start.disabled = compare.disabled = false;
       }
     });
-    compare.disabled = true;
-    compare.title = 'Запустите сбор, чтобы сверить найденные строки с таблицей.';
+    compare.title = 'Можно проверить исключения K до сбора. После сбора сверка также проверит найденные выводы.';
     const repair = button(controls, 'Проверить старые строки', async () => {
       if (sheetBusy || run || !plan?.repairs?.length) return;
       const candidates = plan.repairs.slice(0, Math.max(0, Math.min(25, 1000 - collected.length)));
