@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.1.6
+// @version      2.1.7
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -629,7 +629,7 @@
     }
     return values.size === 1 ? [...values][0] : '';
   }
-  const css = `:host{font:12px system-ui,sans-serif;color:#eaf0ff}*{box-sizing:border-box}section{font-size:14px;background:#202638;border:1px solid #526381;border-radius:12px;padding:6px 9px;box-shadow:0 5px 22px #0006;width:max-content;max-width:calc(100vw - 20px)}header{display:flex;align-items:center;justify-content:space-between;font-weight:650}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:7px}.body{display:flex;align-items:center;gap:10px;border-top:1px solid #44516b;margin-top:5px;padding-top:6px}.body[hidden]{display:none}.group{min-width:0}.group+.group{border-left:1px solid #526381;padding-left:10px}.group .caption{margin-bottom:4px}.group .row{flex-wrap:nowrap}@media(max-width:510px){.body{flex-wrap:wrap}}.group .row{margin-top:0;gap:4px;flex:1}.caption{color:#b8c9e6;font-size:13px;flex:0 0 44px}section button{padding:5px 8px;font-size:13px;white-space:nowrap}section header button{padding:3px 8px}button{border:0;border-radius:6px;padding:7px 11px;cursor:pointer;font:600 12px system-ui;background:#35425a;color:white}button:hover{filter:brightness(1.15)}button:disabled{opacity:.45;cursor:default}.green{background:#65d68a;color:#102719}.red{background:#ba3949;color:white}.blue{background:#8bb9ff;color:#111827}input,select{width:100%;background:#151b2a;color:white;border:1px solid #526381;border-radius:5px;padding:7px;font:13px system-ui}label{display:block;margin-top:9px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}dialog{color:#eaf0ff;background:#202638;border:1px solid #526381;border-radius:12px;width:580px;max-width:95vw;max-height:90vh;overflow:auto}dialog::backdrop{background:#0009}p{line-height:1.5}pre{white-space:pre-wrap;background:#151b2a;padding:10px}a{color:#8bb9ff}.status{color:#ffcf91;white-space:pre-wrap}:focus-visible{outline:2px solid white;outline-offset:2px}`;
+  const css = `:host{font:12px system-ui,sans-serif;color:#eaf0ff}*{box-sizing:border-box}section{font-size:14px;background:#202638;border:1px solid #526381;border-radius:12px;padding:6px 9px;box-shadow:0 5px 22px #0006;width:max-content;max-width:calc(100vw - 20px)}header{display:flex;align-items:center;justify-content:space-between;font-weight:650}.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:7px}.body{display:flex;align-items:center;gap:10px;border-top:1px solid #44516b;margin-top:5px;padding-top:6px}.body[hidden]{display:none}.group{min-width:0}.group+.group{border-left:1px solid #526381;padding-left:10px}.group .caption{margin-bottom:4px}.group .row{flex-wrap:nowrap}@media(max-width:510px){.body{flex-wrap:wrap}}.group .row{margin-top:0;gap:4px;flex:1}.group .withdrawal-tools-row{gap:12px;flex-wrap:wrap}.collection-header{gap:12px;margin-bottom:4px}.collection-header h2{margin:0}.collection-header button{flex:none}.caption{color:#b8c9e6;font-size:13px;flex:0 0 44px}section button{padding:5px 8px;font-size:13px;white-space:nowrap}section header button{padding:3px 8px}button{border:0;border-radius:6px;padding:7px 11px;cursor:pointer;font:600 12px system-ui;background:#35425a;color:white}button:hover{filter:brightness(1.15)}button:disabled{opacity:.45;cursor:default}.green{background:#65d68a;color:#102719}.red{background:#ba3949;color:white}.blue{background:#8bb9ff;color:#111827}input,select{width:100%;background:#151b2a;color:white;border:1px solid #526381;border-radius:5px;padding:7px;font:13px system-ui}label{display:block;margin-top:9px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}dialog{color:#eaf0ff;background:#202638;border:1px solid #526381;border-radius:12px;width:580px;max-width:95vw;max-height:90vh;overflow:auto}dialog::backdrop{background:#0009}p{line-height:1.5}pre{white-space:pre-wrap;background:#151b2a;padding:10px}a{color:#8bb9ff}.status{color:#ffcf91;white-space:pre-wrap}:focus-visible{outline:2px solid white;outline-offset:2px}`;
   function button(root, text, fn, cls = '') {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.className = cls;
     b.addEventListener('click', fn); root.append(b); return b;
@@ -762,8 +762,12 @@
       button(root.querySelector('.cancel'), 'Полная Отмена', () => popup(root, 'full'), 'red');
       const collection = document.createElement('div');
       collection.className = 'group';
+      const tools = document.createElement('div');
+      tools.className = 'row withdrawal-tools-row';
+      collection.append(tools);
       root.querySelector('.body').append(collection);
-      button(collection, 'Сбор выводов', () => openCollection(root), 'blue');
+      const collect = button(tools, 'Сбор выводов', () => openCollection(root), 'blue');
+      collect.setAttribute('aria-haspopup', 'dialog');
       document.body.append(host);
     }
     host.shadowRoot.querySelectorAll('.cancel button').forEach(b => { b.disabled = !withdrawalReference(location.pathname); });
@@ -787,7 +791,7 @@
       if (/^(brand|brandId|brands)(\[\])?$/.test(key)) url.searchParams.append(key, value);
     }
     for (const [key, value] of Object.entries({createdAtFrom: range[0], createdAtTo: range[1], page,
-      size: COLLECTION_PAGE_SIZE, sort: 'createdAt', order: 'desc', status: 'CLOSED_WITH_BALANCE,PARTIALLY_COVERED'})) {
+      size: COLLECTION_PAGE_SIZE, sort: 'createdAt', order: 'desc', status: 'CLOSED_WITH_BALANCE'})) {
       url.searchParams.set(key, value);
     }
     return url;
@@ -814,7 +818,7 @@
       const id = withdrawalReference(link.pathname);
       const project = normalize(cell('brand')?.innerText);
       const status = normalize(cell('status')?.innerText);
-      if (link.origin !== origin || !id || !project || !/^(partly paid|closed with balance)$/i.test(status)) return null;
+      if (link.origin !== origin || !id || !project || !status) return null;
       return {id, href: link.origin + link.pathname, project, status};
     });
     return rows.length === last - first + 1 && rows.every(Boolean) ? {rows, total} : null;
@@ -936,8 +940,11 @@
     if (before.size !== after.size || [...after].some(([id, row]) => JSON.stringify(row) !== JSON.stringify(before.get(id)))) {
       throw new Error('Результаты двух проходов отличаются. Повторите поиск.');
     }
-    // MovePay returns newest first. Append each batch oldest first in Sheets.
-    return [...after.values()].reverse();
+    // Keep pagination checks over the complete results, but never open details for another status.
+    // MovePay returns newest first. Send the selected withdrawals oldest first.
+    return [...after.values()]
+      .filter(row => normalize(row.status.replace(/_/g, ' ')).toLowerCase() === 'closed with balance')
+      .reverse().map(row => ({...row, status:'Closed with balance'}));
   }
 
   function withdrawalSheetRequest(action, rows, stamp) {
@@ -961,6 +968,7 @@
             throw new Error('Колонка K не подтверждена. Разверните новую версию Apps Script для выводов.');
           }
           if (!result.amountColumns) throw new Error('Обновите приёмник выводов для сохранения сумм.');
+          if (result.jiraPrefillRows !== true) throw new Error('Обновите Apps Script для выводов: эта версия не заполняет строки с заготовками в «Жира».');
           if (result.tab !== 'Джиры Тест' || (!Number.isInteger(result.gid) || result.gid < 0) || !Array.isArray(result.changes) || !result.stamp) throw new Error('Неверный ответ тестовой таблицы.');
           resolve(result);
         } catch (error) {
@@ -980,13 +988,14 @@
     const backdrop = document.createElement('style');
     backdrop.textContent = 'dialog.collection-preview::backdrop{background:#0003}';
     dialog.className = 'collection-preview';
-    dialog.innerHTML = `<h2>Выводы · предпросмотр</h2><label>Создано<select><option value="24">Последние 24 часа</option><option value="12">Последние 12 часов</option><option value="custom">Выбрать даты</option></select></label><div class="grid dates" hidden><label>С<input type="datetime-local" step="1"></label><label>По<input type="datetime-local" step="1"></label></div><p class="zone"></p><div class="row"></div><p class="status" role="status" aria-live="polite"></p><div style="overflow:auto"><table><thead><tr><th>Вывод</th><th>Статус</th><th>Проект</th><th>Айди из фундиста</th><th>Общая сумма</th><th>Выплаченная сумма</th></tr></thead><tbody></tbody></table></div>`;
+    dialog.setAttribute('aria-labelledby', 'moon-collection-title');
+    dialog.innerHTML = `<header class="collection-header"><h2 id="moon-collection-title">Выводы · предпросмотр</h2><button class="collection-close" type="button">Закрыть</button></header><label>Создано<select><option value="24">Последние 24 часа</option><option value="12">Последние 12 часов</option><option value="custom">Выбрать даты</option></select></label><div class="grid dates" hidden><label>С<input type="datetime-local" step="1"></label><label>По<input type="datetime-local" step="1"></label></div><p class="zone"></p><div class="row"></div><p class="status" role="status" aria-live="polite"></p><div style="overflow:auto"><table><thead><tr><th>Вывод</th><th>Статус</th><th>Проект</th><th>Айди из фундиста</th><th>Общая сумма</th><th>Выплаченная сумма</th></tr></thead><tbody></tbody></table></div>`;
     const choice = dialog.querySelector('select');
     const dates = dialog.querySelector('.dates');
     const [from, to] = dates.querySelectorAll('input');
     choice.onchange = () => { dates.hidden = choice.value !== 'custom'; dates.style.display = dates.hidden ? 'none' : ''; };
     choice.onchange();
-    dialog.querySelector('.zone').textContent = `Часовой пояс: ${Intl.DateTimeFormat().resolvedOptions().timeZone}. Используется выбор брендов в MovePay.`;
+    dialog.querySelector('.zone').textContent = `Часовой пояс: ${Intl.DateTimeFormat().resolvedOptions().timeZone}. Только Closed with balance; используется выбор брендов в MovePay.`;
     const status = dialog.querySelector('.status');
     const table = dialog.querySelector('tbody');
     const controls = dialog.querySelector('.row');
@@ -1193,7 +1202,7 @@
         : 'Адрес выводов сохранён. Добавьте существующий ключ через настройки Payment reviews.';
     });
     button(controls, 'Стоп', () => run?.abort());
-    button(controls, 'Закрыть', () => dialog.close());
+    dialog.querySelector('.collection-close').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => { run?.abort(); dialog.remove(); });
     root.append(dialog);
     dialog.showModal();
@@ -1455,10 +1464,8 @@ function sync(){
  const target=document.getElementById(HOST)?.shadowRoot?.querySelector('.body');
  if(!target){if(dialog.open)dialog.close();run?.abort();launch.remove();shell.remove();return;}
  if(!shell.isConnected)document.body.append(shell);
- if(!launch.isConnected){
-   const collect=[...target.querySelectorAll('button')].find(b=>b.textContent.trim()==='Сбор выводов');
-   if(collect?.parentElement)collect.parentElement.append(launch);else target.append(launch);
- }
+ const tools=target.querySelector('.withdrawal-tools-row');
+ if(tools && launch.parentElement!==tools)tools.append(launch);
 }
 sync();setInterval(sync,500);
 })();

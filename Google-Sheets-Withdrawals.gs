@@ -6,7 +6,12 @@ const WITHDRAWAL_GID = -1; // Set this to the gid in the destination tab URL.
 const WITHDRAWAL_LINK = 'https://pub.prod.movepay.online/frontoffice/matching/withdrawals/';
 const WITHDRAWAL_HEADERS = ['вывод', 'статус', 'проект', 'айди из фундиста', 'жира', 'зачислено?', 'общая сумма', 'выплаченная сумма'];
 const WITHDRAWAL_ID = /^(?:\d{1,30}|CSC-\d{1,30}-\d{1,30})$/;
-const STATUS_NAMES = {'partly paid': 'Partly paid', 'closed with balance': 'Closed with balance'};
+const CLOSED_WITH_BALANCE = 'Closed with balance';
+const STATUS_NAMES = {'partly paid': 'Partly paid', 'closed with balance': CLOSED_WITH_BALANCE};
+
+function withdrawalStatus_(value) {
+  return String(value ?? '').trim().toLowerCase().replace(/_/g, ' ');
+}
 const BRAND_NAMES = {cc:'Cat', cat:'Cat', daddy:'Daddy', gama:'Gama', mers:'Mers', r7:'R7', kent:'Kent', kometa:'Kometa', arkada:'Arkada'};
 
 function setup() {
@@ -36,7 +41,7 @@ function withdrawalSheet_() {
   if (columns[0] !== 0 || columns.includes(WITHDRAWAL_BLOCK_COLUMN - 1)) {
     throw new Error('Ожидается «Вывод» в A и отдельный список исключений в K.');
   }
-  return {sheet, columns};
+  return {sheet, columns, width:lastColumn};
 }
 
 function withdrawalToken_(value) {
@@ -45,16 +50,20 @@ function withdrawalToken_(value) {
 
 function withdrawalInput_(rows) {
   if (!Array.isArray(rows) || rows.length > 1000) throw new Error('За один раз можно проверить не более 1000 выводов.');
-  return rows.map(row => {
+  return rows.flatMap(row => {
     if (!row || typeof row.id !== 'string' || !WITHDRAWAL_ID.test(row.id)) throw new Error('Некорректный ID вывода.');
-    const status = Object.prototype.hasOwnProperty.call(STATUS_NAMES, String(row.status).toLowerCase()) ? STATUS_NAMES[String(row.status).toLowerCase()] : '';
+    const normalizedStatus = withdrawalStatus_(row.status);
+    // An older browser may still submit other statuses. Never create or update them.
+    if (normalizedStatus && normalizedStatus !== 'closed with balance') return [];
+    // An empty status is only valid for repairing an existing Closed with balance row.
+    const status = normalizedStatus ? CLOSED_WITH_BALANCE : '';
     const brand = String(row.project || '').toLowerCase().trim();
     const project = Object.prototype.hasOwnProperty.call(BRAND_NAMES, brand) ? BRAND_NAMES[brand] : '';
     if (row.merchant && !withdrawalToken_(row.merchant)) throw new Error('Некорректный Merchant TX ID.');
     for (const value of [row.requested, row.paid]) {
       if (value != null && value !== '' && (typeof value !== 'string' || !/^\d{1,13}(?:\.\d{1,2})?$/.test(value))) throw new Error('Некорректная сумма вывода.');
     }
-    return {id:row.id, status, project, merchant:row.merchant || '', requested:row.requested || '', paid:row.paid || ''};
+    return [{id:row.id, status, project, merchant:row.merchant || '', requested:row.requested || '', paid:row.paid || ''}];
   });
 }
 
@@ -106,34 +115,64 @@ function withdrawalHasJira_(display, formula, links) {
 }
 
 function withdrawalPlan_(target, incoming, blocklist) {
-  const {sheet, columns} = target;
+  const {sheet, columns, width} = target;
   const last = sheet.getLastRow();
-  const width = Math.max(...columns) + 1;
   const area = last > 1 ? sheet.getRange(2, 1, last - 1, width) : null;
   const existing = area ? area.getDisplayValues() : [];
   const formulas = area ? area.getFormulas() : [];
   const idRichText = area ? sheet.getRange(2, columns[0] + 1, last - 1, 1).getRichTextValues() : [];
   const jiraRichText = area ? sheet.getRange(2, columns[4] + 1, last - 1, 1).getRichTextValues() : [];
   const ids = new Map(), aliases = new Map(), batch = new Map();
-  const markedRows = [];
-  let occupied = 1;
+  const markedRows = [], prefilledRows = [], allocations = [];
+  const reservedJiraRows = new Set();
+  let occupied = 1, lastDivider = 1;
   existing.forEach((cells, index) => {
     const values = columns.map(c => c < 0 ? '' : cells[c].trim());
     const hasFormula = columns.map(c => Boolean(formulas[index][c]));
     const row = index + 2;
-    if (values.some((value, column) => column !== 5 && value) || hasFormula.some(Boolean) || values[5] === 'TRUE') occupied = row;
     const id = values[0];
+    // Treat a non-ID label in column A (e.g. a date divider) as a manual section boundary.
+    if (id && !WITHDRAWAL_ID.test(id)) lastDivider = row;
+    const occupiedRow = cells.some((display, c) => {
+      if (c === columns[4]) return false; // G belongs to the operator and never pushes an insert down.
+      if (formulas[index][c]) return true;
+      if (c === columns[5]) return display !== '' && !/^FALSE$/i.test(display.trim());
+      return display !== '';
+    });
+    const jiraFormula = formulas[index][columns[4]];
+    const jiraLinks = withdrawalCellLinks_(jiraRichText[index][0]);
+    const jira = withdrawalHasJira_(values[4], jiraFormula, jiraLinks);
+    // Plain text in G is intentional prefill. A formula or hyperlink may already reference
+    // a different ticket, so do not associate a new withdrawal with it.
+    const reservedJira = jira || jiraFormula || jiraLinks.length || /^https?:\/\//i.test(values[4]);
+    if (occupiedRow) occupied = row;
+    else if (reservedJira) reservedJiraRows.add(row);
+    else if (cells[columns[4]] !== '') prefilledRows.push(row);
     const blockReason = blocklist.match(id);
     if (blockReason) {
       markedRows.push({id, row, kind:'blockedExisting', reason: blockReason + '; не обрабатывать'});
       return;
     }
     if (!WITHDRAWAL_ID.test(id)) return;
-    const jira = withdrawalHasJira_(values[4], formulas[index][columns[4]], withdrawalCellLinks_(jiraRichText[index][0]));
     const addLink = !hasFormula[0] && withdrawalCellLinks_(idRichText[index][0]).length === 0;
     indexWithdrawal_(ids, id, {row, values, hasFormula, jira, addLink});
     indexWithdrawal_(aliases, withdrawalAlias_(id), id);
   });
+  // Fill G-only reservations in the current section, including any gaps left by the old receiver.
+  // Otherwise append after the last actual data row, without changing legacy gaps in older sections.
+  const reusable = prefilledRows.filter(row => row > lastDivider && row <= occupied);
+  let reuseIndex = 0;
+  function allocateRow() {
+    let row;
+    if (reuseIndex < reusable.length) row = reusable[reuseIndex++];
+    else {
+      do { row = ++occupied; } while (reservedJiraRows.has(row));
+    }
+    // Include the chosen row's current notes/formulas in the preview stamp. If a note is edited
+    // before Save, request a fresh preview rather than pairing the ID with a different note.
+    allocations.push([row, existing[row - 2] || [], formulas[row - 2] || []]);
+    return row;
+  }
   incoming.forEach(row => {
     indexWithdrawal_(batch, row.id, row);
     indexWithdrawal_(aliases, withdrawalAlias_(row.id), row.id);
@@ -155,14 +194,15 @@ function withdrawalPlan_(target, incoming, blocklist) {
     }
     const hit = hits[0];
     if (!hit) {
-      if (!src.status || !src.project) {
+      if (src.status !== CLOSED_WITH_BALANCE || !src.project) {
         changes.push({id, kind:'conflict', reason:'Не подтверждены статус или проект'});
         continue;
       }
-      changes.push({id, row:++occupied, kind:'new', fields:{1:src.status, 2:src.project, ...(src.merchant ? {3:src.merchant} : {}), ...(src.requested ? {6:Number(src.requested)} : {}), ...(src.paid ? {7:Number(src.paid)} : {})}});
+      changes.push({id, row:allocateRow(), kind:'new', fields:{1:src.status, 2:src.project, ...(src.merchant ? {3:src.merchant} : {}), ...(src.requested ? {6:Number(src.requested)} : {}), ...(src.paid ? {7:Number(src.paid)} : {})}});
       continue;
     }
     const {row, values, hasFormula, jira, addLink} = hit;
+    if (!src.status && withdrawalStatus_(values[1]) !== 'closed with balance') continue;
     const fields = {};
     const warnings = [];
     const candidates = jira
@@ -187,12 +227,13 @@ function withdrawalPlan_(target, incoming, blocklist) {
   for (const [id, hits] of ids) {
     if (batch.has(id) || hits.length !== 1 || new Set(aliases.get(withdrawalAlias_(id))).size !== 1) continue;
     const {values, hasFormula, jira} = hits[0];
+    if (withdrawalStatus_(values[1]) !== 'closed with balance') continue;
     const project = !jira && !values[2] && !hasFormula[2];
     const merchant = !values[3] && !hasFormula[3];
     const amounts = [6,7].some(column => !values[column] && !hasFormula[column]);
     if (project || merchant || amounts) repairs.push({id, project, merchant, amounts});
   }
-  return {changes, repairs};
+  return {changes, repairs, allocations};
 }
 
 function withdrawalApply_({sheet, columns}, changes) {
@@ -223,7 +264,7 @@ function withdrawalJson_(result) {
 }
 
 function doGet() {
-  return withdrawalJson_({ok:true, version:3, exclusionColumn:'K'});
+  return withdrawalJson_({ok:true, version:4, exclusionColumn:'K', jiraPrefillRows:true});
 }
 
 function doPost(e) {
@@ -244,12 +285,12 @@ function doPost(e) {
     const blocklist = withdrawalBlocklist_(target.sheet);
     const plan = withdrawalPlan_(target, rows, blocklist);
     const stamp = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
-      JSON.stringify([target.columns, blocklist.entriesSorted, plan.changes]), Utilities.Charset.UTF_8));
+      JSON.stringify([target.columns, blocklist.entriesSorted, plan.changes, plan.allocations]), Utilities.Charset.UTF_8));
     if (request.action === 'save') {
       if (request.stamp !== stamp) throw new Error('Таблица изменилась. Сначала обновите предпросмотр.');
       withdrawalApply_(target, plan.changes);
     }
-    return withdrawalJson_({ok:true, amountColumns:true, exclusionColumn:'K', exclusionCount:blocklist.entriesSorted.length, tab:WITHDRAWAL_TAB, gid:WITHDRAWAL_GID, stamp, ...plan});
+    return withdrawalJson_({ok:true, amountColumns:true, exclusionColumn:'K', exclusionCount:blocklist.entriesSorted.length, tab:WITHDRAWAL_TAB, gid:WITHDRAWAL_GID, stamp, jiraPrefillRows:true, changes:plan.changes, repairs:plan.repairs});
   } catch (error) {
     return withdrawalJson_({ok:false, error:String(error.message || error).slice(0, 240)});
   } finally {
