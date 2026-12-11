@@ -1,12 +1,20 @@
-# Moon - Matching Helper — 2.1.8
+# Moon - Matching Helper — 2.1.9
 
-One Tampermonkey script for payment reviews, withdrawals, Dashboard Calculator, and Jira cancellation drafts.
+One Tampermonkey script for payment reviews, Client History, withdrawals, Dashboard Calculator, and Jira cancellation drafts.
 
-## Operators: update to 2.1.8
+## Operators: update to 2.1.9
 
 1. In Tampermonkey, check for updates on your existing **Moon - Matching Helper** entry. You can also open the [install/update link](https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js). Update the same entry to keep your saved connection. If you installed the private 2.1.4 build with updates disabled, replace the code in that entry with the new script instead of adding a second copy.
 2. Refresh MovePay. In **Withdrawals → Сбор выводов**, choose the creation dates, click **Собрать**, then **Сверить с Джиры Тест**. The collector includes **Closed with balance** only. Dashboard Calculator still counts **Open** and **Partly paid**. Review **Пропустить (K)** and **Выделить красным в A** before saving. On save, Column K matches are never added or updated; existing matches in Column A are highlighted red without changing their values.
 3. If the helper cannot confirm Column K or reports an outdated Apps Script, stop and ask the withdrawal receiver owner to update the deployment. Do not use an older collector to bypass this check. Dashboard Calculator and Payment reviews do not depend on this withdrawal receiver.
+
+## Payment reviews: Client History
+
+- The buttons stay on one row at their normal sizes. **Обновить** is the former **100** button: it reloads page 1 with 100 rows and preserves the current filters.
+- **История клиента** expands below the toolbar. Enter an exact client ID and click **Найти**. Closing the panel clears the displayed results and ID.
+- If you already use the private Client History pilot, leave its deployment unchanged. In **История клиента → Настройки**, enter the same Google Apps Script **/exec** link and your authorized Google Sheets link. Disable the separate Client History userscript if you no longer want its floating button. Do not change the main helper's connection settings.
+- For an authorized operator setting up a private pilot, use the separate [Client History Apps Script template](client-history/Code.gs) and [read-only manifest](client-history/appsscript.json) in a standalone project. Deploy as a web app with **Only myself** and **User accessing the web app**; use only a Google account with permission to the workbook. Do not deploy to Anyone or copy this into a withdrawal or payment-reviews receiver. A personal deployment does not grant access to other operators.
+- Open the private **/exec** link in the same browser profile to verify Google sign-in, then try a known ID in the widget. If the lookup fails, report the error code, not client details. A match in **Заблокированные** is a historical record, not proof a client is still blocked.
 
 ## Withdrawal receiver owner: one-time setup before rollout
 

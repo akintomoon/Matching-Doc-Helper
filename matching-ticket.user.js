@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.1.8
+// @version      2.1.9
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -436,6 +436,173 @@
     handle.addEventListener('pointercancel',()=>{start=null;});
   }
 
+  // Private, read-only client history. Uses the same Google pilot as the standalone widget.
+  function mountClientHistory(host,parentRoot,slot,button) {
+    const names=['Заявки по метчингу','Потери','Заблокированные'];
+    const outcomes={red:'Не одобрено',green:'Одобрено',unknown:'Статус по цвету неясен'};
+    const authError='[GOOGLE_ACCESS] Откройте тестовое приложение в Google и проверьте, что вы вошли в нужный аккаунт. Не открывайте доступ «Всем».';
+    const protocol='moon-client-history-v1', started=()=>performance.now();
+    const clamp=(n,a,b)=>Math.max(a,Math.min(n,b));
+    const url=(raw,kind)=>{
+      try{
+        const x=new URL(String(raw||'').trim());
+        if(x.protocol!=='https:'||x.username||x.password||x.port)return '';
+        if(kind==='endpoint'&&x.hostname==='script.google.com'&&/^\/(?:macros\/(?:u\/\d+\/)?|a\/macros\/[A-Za-z0-9.-]+\/)s\/[A-Za-z0-9_-]+\/exec\/?$/.test(x.pathname))
+          return x.origin+x.pathname.replace(/\/$/,'');
+        if(kind==='book'&&x.hostname==='docs.google.com'){
+          const m=x.pathname.match(/^\/spreadsheets\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]+)(?:\/|$)/);
+          return m?'https://docs.google.com/spreadsheets/d/'+m[1]+'/edit':'';
+        }
+        return '';
+      }catch{return '';}
+    };
+
+    const root=slot.attachShadow({mode:'closed'});
+    const staticUI=`
+  <style>
+  *{box-sizing:border-box} [hidden]{display:none!important}
+  button,input,a{font:inherit}button{cursor:pointer}button:disabled{cursor:wait;opacity:.6}
+  button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #b7d1ff;outline-offset:2px}
+  .panel{color:#edf3ff;background:#172135;font:12px/1.45 system-ui,sans-serif;border:1px solid #435a80;border-radius:9px;padding:10px;overflow:auto;overscroll-behavior:contain}
+  header,.row{display:flex;align-items:center;gap:8px}header{justify-content:space-between;flex-wrap:wrap;margin-bottom:10px}h2{font-size:14px;margin:0}
+  header small{display:block;color:#9db7ea;font-size:12px}.icon,.secondary{background:#243551;color:#e0ebff;border:1px solid #4b6083;border-radius:9px;padding:6px 9px}
+  .close{font-size:18px;padding:1px 8px}.tools{display:flex;gap:6px}
+  label{display:block;font-weight:650;margin:6px 0 3px}input{width:100%;min-width:0;background:#0b1321;color:#f1f5ff;border:1px solid #4f6488;border-radius:9px;padding:9px}
+  .row input{flex:1}.main{background:#a3c4ff;color:#0a1830;border:0;font-weight:750;padding:9px 13px;border-radius:9px;white-space:nowrap}
+  .config{padding:8px 0 12px;border-bottom:1px solid #354a6c;margin-bottom:8px}.config .row{margin-top:8px;flex-wrap:wrap}
+  .status{margin:8px 0 0;color:#bdcbe1;overflow-wrap:anywhere}.error{color:#ffc0c6}
+  section{border-top:1px solid #344969;margin-top:10px;padding-top:9px}h3{margin:0;font-size:14px}article{margin:6px 0 0;padding:8px;background:#1c2a43;border-radius:9px}
+  article p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}.tag{display:inline-block;padding:1px 7px;border-radius:999px;font-weight:700;background:#354663;color:#e8efff}.red{background:#643343;color:#ffe0e1}.green{background:#215143;color:#c3ffea}
+  a{color:#bdd5ff}.none{color:#b7c7e1;margin:3px 0}
+  </style>
+  <div class="panel" id="panel" role="region" aria-label="История клиента" hidden>
+  <header><div><h2>История клиента</h2><small>Только чтение · Пилот</small></div><div class="tools"><button type="button" class="icon settings" aria-expanded="false" aria-controls="config">Настройки</button><button type="button" class="icon close" aria-label="Закрыть">×</button></div></header>
+  <form class="config" id="config" hidden>
+  <label for="endpoint">Ссылка на приватное приложение Google (/exec)</label><input id="endpoint" type="url" autocomplete="off" required placeholder="https://script.google.com/macros/s/…/exec">
+  <label for="book">Ссылка на рабочую таблицу</label><input id="book" type="url" autocomplete="off" required placeholder="https://docs.google.com/spreadsheets/d/…">
+  <div class="row"><button type="submit" class="secondary">Сохранить</button><button type="button" class="secondary open-google" hidden>Открыть приложение Google</button></div>
+  </form>
+  <form class="query"><label for="client">ID клиента</label><div class="row"><input id="client" inputmode="numeric" autocomplete="off" required maxlength="30" placeholder="Вставьте точный ID"><button type="submit" class="main">Найти</button></div></form>
+  <p class="status" role="status" aria-live="polite"></p><div class="results"></div></div>`;
+    root.innerHTML=staticUI;
+    const $=s=>root.querySelector(s);
+    const panel=$('.panel'),config=$('.config'),search=$('.query'),submit=$('.main'),client=$('#client'),status=$('.status'),out=$('.results');
+    let endpoint=url(GM_getValue('clientHistoryEndpoint',''),'endpoint'),book=url(GM_getValue('clientHistoryBook',''),'book');
+    let active=null, revision=0;
+    function fitPanel(reveal=false) {
+      if (panel.hidden || !host.isConnected) return;
+      let y=host.getBoundingClientRect().top;
+      if (reveal && y > Math.max(8,innerHeight-420)) {
+        host.style.top=Math.max(8,innerHeight-420)+'px';
+        y=host.getBoundingClientRect().top;
+      }
+      const above=panel.getBoundingClientRect().top-y;
+      panel.style.maxHeight=Math.max(80,Math.min(415,innerHeight-y-above-14))+'px';
+    }
+    function setStatus(text,error=false){status.textContent=text; status.classList.toggle('error',error);}
+    function settings(show){
+      config.hidden=!show; $('.settings').setAttribute('aria-expanded',String(show));
+      if(show){$('#endpoint').value=endpoint;$('#book').value=book;$('.open-google').hidden=!endpoint;}
+    }
+    function cancel(){
+      revision++;
+      if(active){try{active.abort();}catch{}active=null;}
+      submit.disabled=false;submit.textContent='Найти';
+    }
+    function toggle(show, returnFocus=false){
+      if (panel.hidden===!show) return;
+      panel.hidden=!show;
+      slot.hidden=!show;
+      button.setAttribute('aria-expanded',String(show));
+      if(show){
+        settings(!endpoint||!book);
+        fitPanel(true);
+        (config.hidden?client:$('#endpoint')).focus();
+      } else {
+        cancel();out.replaceChildren();client.value='';setStatus('');
+        if (returnFocus) button.focus();
+      }
+    }
+    button.addEventListener('click',()=>toggle(panel.hidden,true));
+    $('.close').addEventListener('click',()=>toggle(false,true));
+    $('.settings').addEventListener('click',()=>settings(config.hidden));
+    slot.addEventListener('keydown',e=>{
+      if(e.key==='Escape'&&!panel.hidden){e.preventDefault();e.stopPropagation();toggle(false,true);}
+    });
+    addEventListener('resize',()=>fitPanel(true),{passive:true});
+    host.addEventListener('pointermove',()=>fitPanel(),{passive:true});
+    $('.open-google').addEventListener('click',()=>{if(endpoint)GM_openInTab(endpoint,{active:true});});
+    config.addEventListener('submit',e=>{
+      e.preventDefault();
+      const u=url($('#endpoint').value,'endpoint'),b=url($('#book').value,'book');
+      if(!u||!b){setStatus('Проверьте ссылки: Google Apps Script /exec и Google Sheets.',true);return;}
+      cancel();out.replaceChildren();endpoint=u;book=b;GM_setValue('clientHistoryEndpoint',u);GM_setValue('clientHistoryBook',b);
+      settings(false);setStatus('Настройки сохранены. Введите ID клиента.');client.focus();
+    });
+    const element=(tag,txt,css,parent)=>{const el=document.createElement(tag);el.textContent=txt;if(css)el.className=css;parent.append(el);return el;};
+    function draw(data,time){
+      const fragment=document.createDocumentFragment();
+      names.forEach((name,i)=>{
+        const list=data.groups[i], section=element('section','','',fragment);
+        element('h3',name+' · '+list.length,'',section);
+        if(!list.length)element('p','Не найдено по этому ID','none',section);
+        list.forEach(r=>{
+          const card=element('article','','',section);
+          const color=i===0&&Object.hasOwn(outcomes,r.outcome)?r.outcome:'unknown';
+          element('span',i===0?outcomes[color]:i===1?'Есть запись в потерях':'Есть запись в списке','tag '+color,card);
+          const facts=[r.project,r.amount,r.date].filter(v=>typeof v==='string'&&v).join(' · ');
+          if(facts)element('p',facts,'',card);
+          if(i<2)element('p','Причина: '+(r.reason||'не указана'),'',card);
+          if(i===0)element('p','Комментарий: '+(r.comment||'не указан'),'',card);
+          if(i===2&&r.note)element('p',r.note,'',card);
+          if(typeof r.link==='string'&&Number.isInteger(r.row)&&url(r.link,'book')===book){
+            const a=element('a','Открыть строку '+r.row,'',card); a.href=r.link;a.target='_blank';a.rel='noopener noreferrer';
+          }
+        });
+      });
+      out.replaceChildren(fragment);
+      setStatus('Найдено записей: '+data.groups.reduce((n,g)=>n+g.length,0)+' · '+new Intl.NumberFormat('ru',{maximumFractionDigits:1}).format((performance.now()-time)/1000)+' с');
+    }
+    search.addEventListener('submit',e=>{
+      e.preventDefault();cancel();out.replaceChildren();
+      if(!endpoint||!book){settings(true);setStatus('Сначала добавьте обе ссылки в настройках.',true);return;}
+      const id=client.value.trim();
+      if(!/^\d{1,30}$/.test(id)){setStatus('Введите точный ID клиента (только цифры).',true);return;}
+      const current=revision,time=started();
+      submit.disabled=true;submit.textContent='Поиск…';setStatus('Проверяем три вкладки…');
+      function finish(fn){
+        if(current!==revision||panel.hidden)return;
+        active=null;submit.disabled=false;submit.textContent='Найти';fn();
+        if(!root.activeElement && parentRoot.activeElement === slot)client.focus({preventScroll:true});
+      }
+      try{
+        active=GM_xmlhttpRequest({method:'POST',url:endpoint,headers:{'Content-Type':'application/json; charset=utf-8'},data:JSON.stringify({op:'lookup',book,id}),timeout:20000,
+          onload:r=>finish(()=>{
+            if(r.status===404||r.status===405){setStatus('[DEPLOYMENT] Проверьте ссылку /exec и обновите тестовый Apps Script.',true);return;}
+            if(r.status===401||r.status===403){setStatus(authError,true);settings(true);return;}
+            if(r.status!==200){setStatus('[GOOGLE_HTTP] Google вернул ошибку '+r.status+'. Поиск не завершён.',true);return;}
+            let data;
+            try{data=JSON.parse(r.responseText);}catch{
+              if(/Ссылка на рабочую таблицу|Apps Script.*function.*not found|Script function not found|doPost/i.test(r.responseText||'')){
+                setStatus('[DEPLOYMENT] Ссылка открывает старую версию. Обновите тестовый Code.gs и создайте новую версию.',true);
+              }else{setStatus(authError,true);settings(true);}
+              return;
+            }
+            if(data?.protocol!==protocol){setStatus('[DEPLOYMENT] Ответ не от тестового сервиса поиска.',true);return;}
+            if(data.error){setStatus(String(data.error),true);return;}
+            if(data.key!==id||!Array.isArray(data.groups)||data.groups.length!==3||!data.groups.every(g=>Array.isArray(g)&&g.every(r=>r&&typeof r==='object'))){
+              setStatus('[RESPONSE] Получен неполный ответ. Это не означает, что записей нет.',true);return;
+            }
+            draw(data,time);
+          }),
+          onerror:()=>finish(()=>{setStatus('[CONNECTION] Не удалось получить ответ Google. Проверьте ссылку и доступ.',true);settings(true);}),
+          ontimeout:()=>finish(()=>setStatus('[TIMEOUT] Google не ответил за 20 секунд. Попробуйте снова.',true))
+        });
+      }catch{finish(()=>setStatus('[CONNECTION] Tampermonkey не смог отправить запрос.',true));}
+    });
+    return {close:()=>toggle(false),fit:()=>fitPanel()};
+  }
+
   function mount() {
     if (document.getElementById(HOST_ID)) return;
     if (ui) { document.body.append(ui.host); return; }
@@ -444,15 +611,17 @@
     const root = host.attachShadow({mode:'closed'});
     root.innerHTML = `<style>
       :host{color-scheme:dark} *{box-sizing:border-box}
-      section{font:12px system-ui,sans-serif;color:#eaf0ff;background:#202638;border:1px solid #526381;border-radius:12px;padding:8px 10px;box-shadow:0 5px 22px #0006;width:440px;max-width:calc(100vw - 20px)}
+      section{font:12px system-ui,sans-serif;color:#eaf0ff;background:#202638;border:1px solid #526381;border-radius:12px;padding:8px 10px;box-shadow:0 5px 22px #0006;width:max-content;min-width:min(440px,calc(100vw - 20px));max-width:calc(100vw - 20px)}
       form{display:flex;gap:6px;margin:0} input{flex:1;min-width:0;background:#131a29;color:#fff;border:1px solid #526381;border-radius:6px;padding:8px}
       button{border:0;border-radius:6px;padding:7px 11px;cursor:pointer;font:600 12px system-ui;background:#8bb9ff;color:#111827}button:disabled{opacity:.5;cursor:default}
-      .settings{background:#35425a;color:white;padding:7px} .details{display:flex;align-items:center;gap:7px;margin-top:6px;flex-wrap:wrap}.preview{flex:1 1 180px;margin:0;font-size:12px;line-height:1.4;color:#c7d7f1;min-width:0;overflow-wrap:anywhere}.actions{display:flex;gap:6px;flex-wrap:wrap}.fun,.check{flex-shrink:0;font-size:13px;padding:8px 10px}.fun{background:#65d68a;color:#102719}.check{background:#f4cb57;color:#27200a} .status{margin:4px 0 0;font-size:11px;overflow-wrap:anywhere} :focus-visible{outline:2px solid #fff;outline-offset:2px}
-    </style><section aria-label="Save matching ticket"><header class="dragbar" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">Payment reviews <button class="collapse" type="button" aria-label="Свернуть">−</button></header><div class="review-body"><form><input aria-label="HelpDesk ticket link" placeholder="Paste ticket link…" type="url" required><button class="go" type="submit">GO</button><button class="settings" type="button" title="Connection settings" aria-label="Connection settings">⚙</button></form><div class="details"><p class="preview"></p><div class="actions"><button class="fun" type="button" disabled title="Copy client ID and open backoffice">ФУНДИСТ</button><button class="check" type="button" disabled title="Open receipt and Fundist in background; compare Payee">ЧЕК+ФУН</button><button class="compare" type="button" disabled>СВЕРИТЬ</button><span class="rows-group" style="border-left:1px solid #526381;padding-left:8px;margin-left:2px"><button class="rows100" type="button" title="100 строк на странице">100</button></span></div></div><p class="status" role="status" aria-live="polite"></p></div></section>`;
+      [hidden]{display:none!important}.rows-group{display:inline-flex;align-items:center;gap:4px;flex:none;border-left:1px solid #526381;padding-left:4px}.history-toggle{background:#354e76;color:#eaf0ff}.history-toggle[aria-expanded=true]{background:#a6c7fc;color:#111827}.history-slot{margin-top:8px;contain:inline-size}
+      .settings{background:#35425a;color:white;padding:7px} .details{display:block;margin-top:6px}.preview{contain:inline-size;margin:0;font-size:12px;line-height:1.4;color:#c7d7f1;min-width:0;overflow-wrap:anywhere}.actions{display:flex;align-items:center;justify-content:space-between;gap:3px;flex-wrap:nowrap;margin-top:5px;overflow-x:auto;scrollbar-width:thin}.actions button{flex:none;white-space:nowrap}.fun,.check{font-size:13px;padding:8px 10px}.fun{background:#65d68a;color:#102719}.check{background:#f4cb57;color:#27200a} .status{contain:inline-size;margin:4px 0 0;font-size:11px;overflow-wrap:anywhere} :focus-visible{outline:2px solid #fff;outline-offset:2px}
+    </style><section aria-label="Save matching ticket"><header class="dragbar" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">Payment reviews <button class="collapse" type="button" aria-label="Свернуть">−</button></header><div class="review-body"><form><input aria-label="HelpDesk ticket link" placeholder="Paste ticket link…" type="url" required><button class="go" type="submit">GO</button><button class="settings" type="button" title="Connection settings" aria-label="Connection settings">⚙</button></form><div class="details"><p class="preview"></p><div class="actions"><button class="fun" type="button" disabled title="Copy client ID and open backoffice">ФУНДИСТ</button><button class="check" type="button" disabled title="Open receipt and Fundist in background; compare Payee">ЧЕК+ФУН</button><button class="compare" type="button" disabled>СВЕРИТЬ</button><span class="rows-group"><button class="rows100" type="button" title="Обновить список: 100 строк на странице">Обновить</button><button class="history-toggle" type="button" aria-expanded="false" aria-controls="review-client-history">История клиента</button></span></div></div><div id="review-client-history" class="history-slot" hidden></div><p class="status" role="status" aria-live="polite"></p></div></section>`;
     ui = {host, ticket:root.querySelector('input'), go:root.querySelector('.go'), fun:root.querySelector('.fun'), check:root.querySelector('.check'), compare:root.querySelector('.compare'), preview:root.querySelector('.preview'), status:root.querySelector('.status')};
     makeDraggable(host,root.querySelector('.dragbar'));
+    ui.history=mountClientHistory(host,root,root.querySelector('.history-slot'),root.querySelector('.history-toggle'));
     root.querySelector('.collapse').onclick = e => {
-      const body=root.querySelector('.review-body'); body.hidden=!body.hidden; e.currentTarget.textContent=body.hidden?'+':'−';
+      const body=root.querySelector('.review-body'); body.hidden=!body.hidden; if (body.hidden) ui.history.close(); e.currentTarget.textContent=body.hidden?'+':'−';
     };
     root.querySelector('.rows100').onclick=()=>location.assign(reviewPage100(location.href));
     ui.ticket.value = GM_getValue('draft', '');
@@ -468,8 +637,8 @@
   function refresh() {
     if (!document.body) return;
     const onPage = location.pathname.replace(/\/$/, '') === ROUTE;
-    if (!onPage) { closeComparison(); if (ui) ui.host.hidden = true; current = null; return; }
-    mount(); ui.host.hidden = false;
+    if (!onPage) { closeComparison(); if (ui) { ui.history.close(); if (!ui.host.hidden) ui.host.hidden = true; } current = null; return; }
+    mount(); if (ui.host.hidden) ui.host.hidden = false;
     try {
       current = readReservation();
       if (comparison && comparison.record !== JSON.stringify(current)) closeComparison();
