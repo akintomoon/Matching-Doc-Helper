@@ -1,8 +1,8 @@
-# Moon - Matching Helper — 2.1.7
+# Moon - Matching Helper — 2.1.8
 
 One Tampermonkey script for payment reviews, withdrawals, Dashboard Calculator, and Jira cancellation drafts.
 
-## Operators: update to 2.1.7
+## Operators: update to 2.1.8
 
 1. In Tampermonkey, check for updates on your existing **Moon - Matching Helper** entry. You can also open the [install/update link](https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js). Update the same entry to keep your saved connection. If you installed the private 2.1.4 build with updates disabled, replace the code in that entry with the new script instead of adding a second copy.
 2. Refresh MovePay. In **Withdrawals → Сбор выводов**, choose the creation dates, click **Собрать**, then **Сверить с Джиры Тест**. The collector includes **Closed with balance** only. Dashboard Calculator still counts **Open** and **Partly paid**. Review **Пропустить (K)** and **Выделить красным в A** before saving. On save, Column K matches are never added or updated; existing matches in Column A are highlighted red without changing their values.
@@ -12,8 +12,8 @@ One Tampermonkey script for payment reviews, withdrawals, Dashboard Calculator, 
 
 1. Keep the withdrawal receiver separate from Payment reviews. Back up the current withdrawal Apps Script and note its existing spreadsheet ID and destination tab gid.
 2. Replace the code with [Google-Sheets-Withdrawals.gs](Google-Sheets-Withdrawals.gs). Before running `setup`, replace `YOUR_SPREADSHEET_ID` with the existing value of `WITHDRAWAL_BOOK` and replace `-1` with the existing numeric `WITHDRAWAL_GID`. You can get both by opening the **Джиры Тест** tab: the spreadsheet ID is between `/d/` and `/edit`; the tab ID is the number after `gid=`. Keep the existing `MATCHING_SECRET` script property. Leave the Payment reviews project untouched.
-3. In **Джиры Тест**, put the **Вывод** header in A and keep these other headers before K: **Статус**, **Проект**, **Айди из фундиста**, **Жира**, **Общая сумма**, **Выплаченная сумма**. **Зачислено?** is optional. Keep processed IDs as plain text in K, one per cell. An optional **Исключения** header can go in K1. An empty list or an invalid entry blocks saving; matching IDs are compared by full token and by the shared numeric core of CSC tokens.
-4. Save the script, then run `setup` to check your sheet settings, headers, Column K, and the key. If you get “Set WITHDRAWAL_BOOK and WITHDRAWAL_GID,” check step 2. Deploy a new version of the **existing** withdrawal web app to keep the same `/exec` URL. Only the owner does this; operators should not need to re-enter their keys.
+3. In **Джиры Тест**, put the **Вывод** header in A and keep these other headers before K: **Статус**, **Проект**, **Айди из фундиста**, **Жира**, **Общая сумма**, **Выплаченная сумма**. **Зачислено?** is optional. Keep processed IDs as plain text in K, one per cell. An optional **Исключения** header can go in K1. Column K may be empty. Column A is always checked for duplicates. If K contains IDs, they are excluded by full token and by the shared numeric core of CSC tokens. Invalid entries still block saving.
+4. Save the script, then run `setup` to check your sheet settings, headers, Column K, and the key. If you get “Set WITHDRAWAL_BOOK and WITHDRAWAL_GID,” check step 2. Deploy a new version of the **existing** withdrawal web app to keep the same `/exec` URL. Only the owner does this; operators should not need to re-enter their keys. The 2.1.8 Tampermonkey update alone does not fix the old receiver’s empty-K error.
 5. The receiver can fill safe empty withdrawal slots in the current section that already contain plain text in **Жира**, without changing that text. It does not reuse rows with existing Jira links, formulas in the relevant cells, or other withdrawal data.
 6. Open **Сбор выводов → Сверить с Джиры Тест** without collecting rows to check the K count and existing A matches without changing the sheet. Start with a read-only preview before the first save.
 

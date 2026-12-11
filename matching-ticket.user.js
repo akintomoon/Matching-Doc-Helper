@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Moon - Matching Helper
 // @namespace    local.movepay.matching
-// @version      2.1.7
+// @version      2.1.8
 // @homepageURL  https://github.com/akintomoon/Matching-Doc-Helper
 // @updateURL    https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
 // @downloadURL  https://raw.githubusercontent.com/akintomoon/Matching-Doc-Helper/main/matching-ticket.user.js
@@ -964,7 +964,7 @@
             throw new Error('Этот адрес отвечает, но не запущена текущая версия приёмника выводов. Обновите версию развёртывания Apps Script.');
           }
           if (!result.ok) throw new Error(result.error || 'Ошибка Google Sheets.');
-          if (result.exclusionColumn !== 'K' || !Number.isInteger(result.exclusionCount) || result.exclusionCount < 1) {
+          if (result.exclusionColumn !== 'K' || !Number.isInteger(result.exclusionCount) || result.exclusionCount < 0) {
             throw new Error('Колонка K не подтверждена. Разверните новую версию Apps Script для выводов.');
           }
           if (!result.amountColumns) throw new Error('Обновите приёмник выводов для сохранения сумм.');
@@ -1025,7 +1025,7 @@
         if (c.warnings?.length) details.push('Проверьте ' + c.warnings.join(', '));
         return labels[c.kind] + ' · ' + c.id + (c.row ? ' · строка ' + c.row : '') + ' · ' + details.join(' · ');
       });
-      sheetPreview.textContent = ['Джиры Тест', ...(partial ? ['Неполный сбор. В сверку включены только полученные строки.'] : []), 'ID в колонке K: ' + result.exclusionCount, counts.join(' · '),
+      sheetPreview.textContent = ['Джиры Тест', ...(partial ? ['Неполный сбор. В сверку включены только полученные строки.'] : []), result.exclusionCount === 0 ? 'Колонка K: список исключений пуст. Дубликаты по колонке A проверены.' : 'ID в колонке K: ' + result.exclusionCount, counts.join(' · '),
         'Старые неполные строки вне текущего набора: ' + (result.repairs?.length || 0), ...lines].join('\n');
       sheetPreview.hidden = false;
     }

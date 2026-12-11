@@ -82,6 +82,7 @@ function withdrawalBlocklist_(sheet) {
   if (!last || sheet.getMaxColumns() < WITHDRAWAL_BLOCK_COLUMN) {
     throw new Error('Не найден список исключений в колонке K.');
   }
+  // An empty K is a valid exclusion list. Still validate every non-empty cell.
   const entries = new Set();
   const data = sheet.getRange(1, WITHDRAWAL_BLOCK_COLUMN, last, 1).getDisplayValues();
   data.forEach(([display], i) => {
@@ -91,7 +92,6 @@ function withdrawalBlocklist_(sheet) {
     if (!WITHDRAWAL_ID.test(id)) throw new Error('В ячейке K' + (i + 1) + ' не ID вывода. Исправьте список исключений.');
     entries.add(id);
   });
-  if (!entries.size) throw new Error('Колонка K пуста. Сохранение отключено: добавьте ID исключений.');
   const entriesSorted = [...entries].sort();
   const aliases = new Set(entriesSorted.map(withdrawalAlias_));
   return { entriesSorted, match(value) {
@@ -264,7 +264,7 @@ function withdrawalJson_(result) {
 }
 
 function doGet() {
-  return withdrawalJson_({ok:true, version:4, exclusionColumn:'K', jiraPrefillRows:true});
+  return withdrawalJson_({ok:true, version:5, exclusionColumn:'K', jiraPrefillRows:true});
 }
 
 function doPost(e) {
